@@ -3,9 +3,9 @@
   "method": "SPF + DMARC + MX over public DNS (DNS-over-HTTPS). DKIM is not included in the index grade.",
   "license": "CC-BY-4.0",
   "url": "https://spamcrackers.com/observatory/",
-  "generated": "2026-11-23T18:08:03.204Z",
-  "measuredDate": "2026-11-23",
-  "previous": "2026-11-16",
+  "generated": "2026-11-30T19:12:04.224Z",
+  "measuredDate": "2026-11-30",
+  "previous": "2026-11-23",
   "counts": {
     "domains": 24,
     "armored": 18,
@@ -24,7 +24,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.204Z",
+        "measuredAt": "2026-11-30T19:12:04.224Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -68,7 +68,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.276Z",
+        "measuredAt": "2026-11-30T19:12:04.303Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -112,7 +112,7 @@
       "prevScore": 84,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.288Z",
+        "measuredAt": "2026-11-30T19:12:04.321Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -139,12 +139,12 @@
             "rcode": "NOERROR",
             "answers": 6,
             "records": [
-              "20 mx-in-hfd.apple.com.",
               "20 mx-in-vib.apple.com.",
-              "20 mx-in-rn.apple.com.",
-              "10 mx-in.g.apple.com.",
               "20 mx-in-ma.apple.com.",
-              "20 mx-in-sg.apple.com."
+              "20 mx-in-rn.apple.com.",
+              "20 mx-in-hfd.apple.com.",
+              "20 mx-in-sg.apple.com.",
+              "10 mx-in.g.apple.com."
             ]
           }
         }
@@ -161,7 +161,7 @@
       "prevScore": 84,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.297Z",
+        "measuredAt": "2026-11-30T19:12:04.337Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -206,7 +206,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.307Z",
+        "measuredAt": "2026-11-30T19:12:04.375Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -233,8 +233,8 @@
             "rcode": "NOERROR",
             "answers": 3,
             "records": [
-              "50 smtpin3.zoho.com.",
               "20 smtpin2.zoho.com.",
+              "50 smtpin3.zoho.com.",
               "10 smtpin.zoho.com."
             ]
           }
@@ -252,7 +252,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.352Z",
+        "measuredAt": "2026-11-30T19:12:04.393Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -279,8 +279,8 @@
             "rcode": "NOERROR",
             "answers": 2,
             "records": [
-              "10 mx2.paypalcorp.com.",
-              "10 mx1.paypalcorp.com."
+              "10 mx1.paypalcorp.com.",
+              "10 mx2.paypalcorp.com."
             ]
           }
         }
@@ -297,7 +297,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.368Z",
+        "measuredAt": "2026-11-30T19:12:04.410Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -324,9 +324,9 @@
             "rcode": "NOERROR",
             "answers": 5,
             "records": [
-              "10 aspmx.l.google.com.",
               "30 aspmx3.googlemail.com.",
               "20 alt2.aspmx.l.google.com.",
+              "10 aspmx.l.google.com.",
               "20 alt1.aspmx.l.google.com.",
               "30 aspmx2.googlemail.com."
             ]
@@ -345,14 +345,14 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.388Z",
+        "measuredAt": "2026-11-30T19:12:04.452Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
             "name": "chase.com",
             "type": "TXT",
             "rcode": "NOERROR",
-            "answers": 22,
+            "answers": 23,
             "records": [
               "v=spf1 include:tpo.chase.com exists:%{i}.spf.chase.com exists:%{i}.spf.hc4673-96.iphmx.com exists:%{i}.spf.hc4698-8.iphmx.com -all"
             ]
@@ -372,10 +372,10 @@
             "rcode": "NOERROR",
             "answers": 4,
             "records": [
-              "30 cluster14.us.messagelabs.com.",
-              "40 cluster14a.us.messagelabs.com.",
+              "10 cluster14.us.messagelabs.com.",
               "20 cluster14.us.messagelabs.com.",
-              "10 cluster14.us.messagelabs.com."
+              "40 cluster14a.us.messagelabs.com.",
+              "30 cluster14.us.messagelabs.com."
             ]
           }
         }
@@ -392,7 +392,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.402Z",
+        "measuredAt": "2026-11-30T19:12:04.469Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -419,11 +419,11 @@
             "rcode": "NOERROR",
             "answers": 5,
             "records": [
-              "10 aspmx3.googlemail.com.",
-              "5 alt1.aspmx.l.google.com.",
-              "10 aspmx2.googlemail.com.",
               "1 aspmx.l.google.com.",
-              "5 alt2.aspmx.l.google.com."
+              "5 alt2.aspmx.l.google.com.",
+              "10 aspmx2.googlemail.com.",
+              "5 alt1.aspmx.l.google.com.",
+              "10 aspmx3.googlemail.com."
             ]
           }
         }
@@ -440,7 +440,7 @@
       "prevScore": 84,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.430Z",
+        "measuredAt": "2026-11-30T19:12:04.514Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -467,11 +467,11 @@
             "rcode": "NOERROR",
             "answers": 5,
             "records": [
-              "5 alt1.aspmx.l.google.com.",
-              "10 alt3.aspmx.l.google.com.",
+              "10 alt4.aspmx.l.google.com.",
               "5 alt2.aspmx.l.google.com.",
+              "5 alt1.aspmx.l.google.com.",
               "1 aspmx.l.google.com.",
-              "10 alt4.aspmx.l.google.com."
+              "10 alt3.aspmx.l.google.com."
             ]
           }
         }
@@ -488,7 +488,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.469Z",
+        "measuredAt": "2026-11-30T19:12:04.633Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -515,8 +515,8 @@
             "rcode": "NOERROR",
             "answers": 3,
             "records": [
-              "10 emge.irs.gov.",
               "10 emgc.irs.gov.",
+              "10 emge.irs.gov.",
               "20 emgw.irs.gov."
             ]
           }
@@ -534,7 +534,7 @@
       "prevScore": 67,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.484Z",
+        "measuredAt": "2026-11-30T19:12:04.666Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -576,7 +576,7 @@
       "prevScore": 80,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.503Z",
+        "measuredAt": "2026-11-30T19:12:04.728Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -620,7 +620,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.519Z",
+        "measuredAt": "2026-11-30T19:12:04.810Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -647,10 +647,10 @@
             "rcode": "NOERROR",
             "answers": 4,
             "records": [
-              "10 mxb.global.inbound.cf-emailsecurity.net.",
               "5 mxb-canary.global.inbound.cf-emailsecurity.net.",
-              "5 mxa-canary.global.inbound.cf-emailsecurity.net.",
-              "10 mxa.global.inbound.cf-emailsecurity.net."
+              "10 mxa.global.inbound.cf-emailsecurity.net.",
+              "10 mxb.global.inbound.cf-emailsecurity.net.",
+              "5 mxa-canary.global.inbound.cf-emailsecurity.net."
             ]
           }
         }
@@ -667,7 +667,7 @@
       "prevScore": 84,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.540Z",
+        "measuredAt": "2026-11-30T19:12:04.852Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -676,7 +676,7 @@
             "rcode": "NOERROR",
             "answers": 24,
             "records": [
-              "v=spf1 ip4:192.30.252.0/22 include:spf.protection.outlook.com include:_netblocks.google.com include:_netblocks2.google.com include:mail.zendesk.com include:_spf.salesforce.com include:servers.mcsv.net include:mktomail.com include:sendgrid.net ip4:62.253.227.114 ip4:166.78.69.169 ip4:166.78.69.170 ip4:166.78.71.131 ~all"
+              "v=spf1 ip4:192.30.252.0/22 ip4:172.170.10.240/28 ip4:40.78.162.192/28 ip4:172.170.3.48/28 include:spf.protection.outlook.com include:_netblocks.google.com include:_netblocks2.google.com include:mail.zendesk.com include:_spf.salesforce.com include:servers.mcsv.net include:mktomail.com include:sendgrid.net ip4:62.253.227.114 ip4:166.78.69.169 ip4:166.78.69.170 ip4:166.78.71.131 ~all"
             ]
           },
           "dmarc": {
@@ -711,7 +711,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.548Z",
+        "measuredAt": "2026-11-30T19:12:04.869Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -756,14 +756,14 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.564Z",
+        "measuredAt": "2026-11-30T19:12:04.913Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
             "name": "digitalocean.com",
             "type": "TXT",
             "rcode": "NOERROR",
-            "answers": 36,
+            "answers": 37,
             "records": [
               "v=spf1 include:spf.digitalocean.com include:_spf.google.com include:_spf.salesforce.com include:mg-spf.greenhouse.io include:helpscoutemail.com -all"
             ]
@@ -783,11 +783,11 @@
             "rcode": "NOERROR",
             "answers": 5,
             "records": [
-              "5 alt2.aspmx.l.google.com.",
               "10 aspmx3.googlemail.com.",
               "1 aspmx.l.google.com.",
-              "5 alt1.aspmx.l.google.com.",
-              "10 aspmx2.googlemail.com."
+              "10 aspmx2.googlemail.com.",
+              "5 alt2.aspmx.l.google.com.",
+              "5 alt1.aspmx.l.google.com."
             ]
           }
         }
@@ -804,14 +804,14 @@
       "prevScore": 93,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.608Z",
+        "measuredAt": "2026-11-30T19:12:04.966Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
             "name": "amazon.com",
             "type": "TXT",
             "rcode": "NOERROR",
-            "answers": 66,
+            "answers": 67,
             "records": [
               "v=spf1 include:spf1.amazon.com include:spf2.amazon.com include:amazonses.com -all"
             ]
@@ -848,7 +848,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.617Z",
+        "measuredAt": "2026-11-30T19:12:05.040Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -877,9 +877,9 @@
             "records": [
               "10 alt3.aspmx.l.google.com.",
               "10 alt4.aspmx.l.google.com.",
-              "5 alt2.aspmx.l.google.com.",
               "1 aspmx.l.google.com.",
-              "5 alt1.aspmx.l.google.com."
+              "5 alt1.aspmx.l.google.com.",
+              "5 alt2.aspmx.l.google.com."
             ]
           }
         }
@@ -896,7 +896,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.636Z",
+        "measuredAt": "2026-11-30T19:12:05.083Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -941,7 +941,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.645Z",
+        "measuredAt": "2026-11-30T19:12:05.102Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -986,7 +986,7 @@
       "prevScore": 91,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.657Z",
+        "measuredAt": "2026-11-30T19:12:05.119Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -1013,8 +1013,8 @@
             "rcode": "NOERROR",
             "answers": 3,
             "records": [
-              "10 mail-1.linkedin.com.",
               "10 mail-2.linkedin.com.",
+              "10 mail-1.linkedin.com.",
               "10 mail-3.linkedin.com."
             ]
           }
@@ -1032,7 +1032,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.666Z",
+        "measuredAt": "2026-11-30T19:12:05.136Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -1059,11 +1059,11 @@
             "rcode": "NOERROR",
             "answers": 5,
             "records": [
+              "10 aspmx3.googlemail.com.",
               "1 aspmx.l.google.com.",
               "5 alt1.aspmx.l.google.com.",
               "10 aspmx2.googlemail.com.",
-              "5 alt2.aspmx.l.google.com.",
-              "10 aspmx3.googlemail.com."
+              "5 alt2.aspmx.l.google.com."
             ]
           }
         }
@@ -1080,7 +1080,7 @@
       "prevScore": 100,
       "delta": 0,
       "evidence": {
-        "measuredAt": "2026-11-23T18:08:03.679Z",
+        "measuredAt": "2026-11-30T19:12:05.170Z",
         "resolver": "https://dns.google/resolve",
         "queries": {
           "spf": {
@@ -1108,10 +1108,10 @@
             "answers": 5,
             "records": [
               "10 alt3.aspmx.l.google.com.",
-              "5 alt2.aspmx.l.google.com.",
+              "1 aspmx.l.google.com.",
               "10 alt4.aspmx.l.google.com.",
               "5 alt1.aspmx.l.google.com.",
-              "1 aspmx.l.google.com."
+              "5 alt2.aspmx.l.google.com."
             ]
           }
         }
