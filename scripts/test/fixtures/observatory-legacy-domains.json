@@ -1,0 +1,31 @@
+{
+  "name": "Frozen Observatory legacy test cohort",
+  "description": "Test-only cohort for history/2026-11-02.json; categories and domains preserved from commit 1607fd92b82906b6718c06bbe3f8efaafe12946b. Independent of the live observatory/domains.json.",
+  "version": "1.0.0",
+  "categories": [
+    {
+      "name": "Email & productivity",
+      "domains": ["google.com", "microsoft.com", "apple.com", "proton.me", "zoho.com"]
+    },
+    {
+      "name": "Banking & finance",
+      "domains": ["paypal.com", "stripe.com", "chase.com", "wise.com", "revolut.com"]
+    },
+    {
+      "name": "Government",
+      "domains": ["irs.gov", "gov.uk", "canada.ca"]
+    },
+    {
+      "name": "Cloud & security",
+      "domains": ["cloudflare.com", "github.com", "okta.com", "digitalocean.com"]
+    },
+    {
+      "name": "Commerce",
+      "domains": ["amazon.com", "shopify.com", "ebay.com", "booking.com"]
+    },
+    {
+      "name": "Social & comms",
+      "domains": ["linkedin.com", "slack.com", "x.com"]
+    }
+  ]
+}
