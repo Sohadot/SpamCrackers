@@ -202,11 +202,13 @@ const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest
 // Frozen legacy baseline, independent of whatever the live record currently is
 // (tests also run after real measurements: before measuring, and again after a
 // publication retry rebase). Built from the immutable legacy snapshot
-// history/<EVIDENCE_REQUIRED_AFTER>.json; later live files are never copied in.
+// history/<EVIDENCE_REQUIRED_AFTER>.json and its fixed cohort fixture; later
+// live records and cohort changes must not alter these offline scenarios (#46).
+const LEGACY_COHORT = path.join(__dirname, "fixtures/observatory-legacy-domains.json");
 function legacyBaseline() {
   const cut = core.EVIDENCE_REQUIRED_AFTER;
   const snap = JSON.parse(fs.readFileSync(path.join(ROOT, "observatory/history", cut + ".json"), "utf8"));
-  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "observatory/domains.json"), "utf8"));
+  const cfg = JSON.parse(fs.readFileSync(LEGACY_COHORT, "utf8"));
   const domains = cfg.categories.flatMap((c) => c.domains.map((d) => ({ domain: d, category: c.name,
     score: snap.scores[d].score, grade: snap.scores[d].grade, dmarc: snap.scores[d].dmarc, prevScore: null, delta: null })));
   return { standard: "SpamCrackers Standard v1.0", generated: snap.generated, measuredDate: cut, previous: null, counts: snap.counts, domains };
@@ -215,7 +217,7 @@ function sandbox() {
   const cut = core.EVIDENCE_REQUIRED_AFTER;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "obs-test-"));
   fs.mkdirSync(path.join(dir, "observatory/history"), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, "observatory/domains.json"), path.join(dir, "observatory/domains.json"));
+  fs.copyFileSync(LEGACY_COHORT, path.join(dir, "observatory/domains.json"));
   for (const n of fs.readdirSync(path.join(ROOT, "observatory/history")))
     if (/^\d{4}-\d{2}-\d{2}\.json$/.test(n) && n.slice(0, 10) <= cut)
       fs.copyFileSync(path.join(ROOT, "observatory/history", n), path.join(dir, "observatory/history", n));
@@ -477,6 +479,38 @@ test("archive: a failed week-2 run leaves week 1 history, evidence and latest un
 // network is involved.
 // =========================================================================
 const { spawnSync } = require("child_process");
+
+// Run representative measurement scenarios in isolated repository copies whose
+// live cohorts differ. The committed-record audit above intentionally continues
+// checking real production data against its real cohort.
+for (const change of ["added", "removed"]) {
+  test(`fixture: measurement scenarios survive a domain ${change} to the live cohort`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "obs-cohort-"));
+    try {
+      for (const rel of ["scripts/observatory-core.js", "scripts/observe.js",
+        "scripts/test/observatory.test.js", "scripts/test/fixtures/observatory-legacy-domains.json",
+        "observatory/history", "catalog.json"]) {
+        const dest = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.cpSync(path.join(ROOT, rel), dest, { recursive: true });
+      }
+      const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "observatory/domains.json"), "utf8"));
+      if (change === "added") cfg.categories[0].domains.push("added.example");
+      else cfg.categories[0].domains.shift();
+      fs.writeFileSync(path.join(dir, "observatory/domains.json"), JSON.stringify(cfg));
+      const childEnv = { ...process.env };
+      delete childEnv.NODE_TEST_CONTEXT; // start an independent test runner
+      const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap",
+        "--test-name-pattern=^(partial-measurement abort:|success run:|transition:)",
+        "scripts/test/observatory.test.js"], { cwd: dir, env: childEnv, encoding: "utf8", timeout: 30000 });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /# pass [1-9]\d*\b/, "measurement scenarios must actually run");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 function commitStep() {
   const lines = fs.readFileSync(path.join(ROOT, ".github/workflows/observe.yml"), "utf8").split("\n");
   const at = lines.findIndex((l) => /- name: Commit the refreshed record/.test(l));
