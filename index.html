@@ -378,7 +378,7 @@
   .factor .fx{width:16px;text-align:center}
   .factor.hit{color:var(--ink)}
   .factor.hit .fx{color:var(--noise)}
-  .factor.ok .fx{color:var(--signal)}
+  .factor.none .fx{color:var(--mute)}
   .lab-idle{color:var(--mute);font-family:var(--mono);font-size:var(--step--1);margin:auto 0}
   .lab-idle .blink{color:var(--signal);animation:blink 1.1s steps(1) infinite}
   @keyframes blink{50%{opacity:0}}
@@ -395,6 +395,7 @@
   .check.warn .st,.check.warn .dot{color:var(--amber)}
   .check.fail{border-color:color-mix(in srgb,var(--noise) 45%,var(--line))}
   .check.fail .st,.check.fail .dot{color:var(--noise)}
+  .check.unknown .st,.check.unknown .dot{color:var(--amber)}
   .check .dot{font-size:1.1em;line-height:1}
   .check .detail{margin-top:.5rem;color:var(--ink-dim);word-break:break-word;line-height:1.5}
   .check .fix{margin-top:.4rem;color:var(--amber)}
@@ -618,7 +619,7 @@
         <span class="tag" aria-hidden="true"></span>
         <span class="idx">STAGE 03</span>
         <h3>Clear</h3>
-        <p>Verdict delivered with the receipts. Real mail passes clean; noise is quarantined with a reason you can read.</p>
+        <p>Verdict delivered with the receipts. Every warning comes with a reason you can read; when the rules find nothing, the result says so instead of calling the mail clean.</p>
         <div class="bar-viz" aria-hidden="true"></div>
       </article>
     </div>
@@ -792,6 +793,7 @@
   </div>
 </footer>
 
+<script src="/tool-core.js"></script>
 <script>
 (function(){
   "use strict";
@@ -950,45 +952,18 @@
     ch.addEventListener("click", function(){ msg.value = SAMPLES[ch.dataset.sample] || ""; msg.focus(); });
   });
 
-  function analyze(text){
-    var t = text.trim();
-    var lower = t.toLowerCase();
-    var factors = [], score = 0;
-    function add(cond, pts, hitMsg, okMsg){
-      if(cond){ score += pts; factors.push({hit:true, label:hitMsg, pts:pts}); }
-      else if(okMsg){ factors.push({hit:false, label:okMsg, pts:0}); }
-    }
-    var letters = (t.match(/[A-Za-z]/g)||[]).length;
-    var caps = (t.match(/[A-Z]/g)||[]).length;
-    var capsRatio = letters ? caps/letters : 0;
-    var exclaims = (t.match(/!/g)||[]).length;
-    var links = (t.match(/https?:\/\/[^\s]+/gi)||[]);
-    var shady = /(bit\.ly|tinyurl|\.ru\/|\.xyz\/|verify|login|account-|secure-)/i.test(t);
-    var money = /(\$|€|£)\s?\d|gift card|prize|winner|won|lottery|free\b/i.test(lower);
-    var urgency = /(urgent|immediately|act fast|expires?|within 24|suspend|limited time|now!!|before it)/i.test(lower);
-    var creds = /(password|banking details|credit card|social security|verify your (identity|account)|confirm your)/i.test(lower);
+  // Keyword heuristic lives in /tool-core.js (tested offline). It can warn, but it
+  // never calls a message clean or safe just because no rule matched.
+  function analyze(text){ return SCTool.analyzeMessage(text); }
 
-    add(capsRatio>0.35 && letters>20, 22, "Shouting — "+Math.round(capsRatio*100)+"% of letters are CAPS", "Normal capitalization");
-    add(exclaims>=3, 16, exclaims+" exclamation marks — manufactured excitement", "Calm punctuation");
-    add(urgency, 20, "Manufactured urgency / deadline pressure", "No pressure tactics");
-    add(money, 18, "Prize / money bait detected", null);
-    add(creds, 24, "Asks for credentials or financial details", "Doesn't ask for secrets");
-    add(shady && links.length>0, 20, "Suspicious link (shortener / spoofed domain)", null);
-    if(links.length>0 && !shady) factors.push({hit:false,label:links.length+" link(s), no obvious red flags",pts:0});
-    if(t.length===0) return null;
-
-    score = Math.max(0, Math.min(100, score));
-    return {score:score, factors:factors};
-  }
-
-  function verdictMeta(score){
-    if(score>=60) return {label:"NOISE", color:"var(--noise)", desc:"quarantined"};
-    if(score>=30) return {label:"SUSPECT", color:"var(--amber)", desc:"flagged for review"};
-    return {label:"SIGNAL", color:"var(--signal)", desc:"passed clean"};
+  function verdictMeta(v){
+    if(v.key==="noise") return {label:v.label, color:"var(--noise)", desc:v.desc};
+    if(v.key==="suspect") return {label:v.label, color:"var(--amber)", desc:v.desc};
+    return {label:v.label, color:"var(--mute)", desc:v.desc};
   }
 
   function renderResult(res){
-    var m = verdictMeta(res.score);
+    var m = verdictMeta(res.verdict);
     out.innerHTML = "";
     var v = document.createElement("div"); v.className="verdict";
     v.innerHTML = '<span class="score" style="color:'+m.color+'">'+res.score+'<span style="font-size:.4em;color:var(--mute)">/100</span></span>'
@@ -1004,8 +979,8 @@
     var fx = document.createElement("div"); fx.className="factors";
     res.factors.forEach(function(f){
       var row = document.createElement("div");
-      row.className = "factor "+(f.hit?"hit":"ok");
-      row.innerHTML = '<span class="fx">'+(f.hit?"✕":"✓")+'</span><span>'+f.label+(f.pts?' <span style="color:var(--mute)">(+'+f.pts+')</span>':'')+'</span>';
+      row.className = "factor "+(f.hit?"hit":"none");
+      row.innerHTML = '<span class="fx">'+(f.hit?"✕":"–")+'</span><span>'+f.label+(f.pts?' <span style="color:var(--mute)">(+'+f.pts+')</span>':'')+'</span>';
       fx.appendChild(row);
     });
     out.appendChild(fx);
@@ -1059,23 +1034,9 @@
     return fetch("https://dns.google/resolve?name="+encodeURIComponent(name)+"&type="+type, {headers:{accept:"application/dns-json"}})
       .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); });
   }
-  function txtRecords(json){
-    if(!json || !json.Answer) return [];
-    return json.Answer.filter(function(a){return a.type===16;})
-      .map(function(a){ return String(a.data).replace(/^"|"$/g,"").replace(/" +"/g,""); });
-  }
-  function cleanDomain(v){
-    return v.trim().toLowerCase().replace(/^https?:\/\//,"").replace(/\/.*$/,"").replace(/^www\./,"").replace(/[^a-z0-9.\-]/g,"");
-  }
+  var txtRecords = SCTool.txtRecords;
   function ck(k,st,pts,record,detail,fix){ return {k:k,st:st,pts:pts,record:record,detail:detail,fix:fix}; }
   function escapeHtml(s){ return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
-
-  var SAMPLE_DOMAIN = { score:78, checks:[
-    ck("SPF","warn",18,"v=spf1 include:_spf.google.com ~all","Soft-fail policy (~all): spoofed mail is accepted but only flagged.","Tighten to -all once every legitimate sender is listed."),
-    ck("DKIM","pass",25,"v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEB…","Signing key found on selector “google”. Messages can be cryptographically verified.",null),
-    ck("DMARC","warn",10,"v=DMARC1; p=none; rua=mailto:dmarc@yourcompany.com","Monitoring only (p=none): you get reports, but spoofed mail still reaches inboxes.","When your reports look clean, raise the policy to quarantine, then reject."),
-    ck("MX","pass",25,"aspmx.l.google.com, alt1.aspmx.l.google.com","Mail servers are configured to receive.",null)
-  ]};
 
   function buildDomainResult(spfTxt, dmarcTxt, mx, dkimHit){
     var checks=[], score=0, spf, dmarc;
@@ -1086,8 +1047,8 @@
       else { score+=10; checks.push(ck("SPF","warn",10,spf,"SPF exists but ends with a neutral/permissive qualifier.","End your SPF record with -all to actually block spoofing.")); }
     } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Anyone can send mail as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
 
-    if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Messages can be cryptographically verified.",null)); }
-    else { checks.push(ck("DKIM","fail",0,null,"No DKIM key found on common selectors. Receivers can't verify your signature.","Turn on DKIM in your mail provider and publish the key it gives you.")); }
+    if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Receivers can verify messages signed with this key.",null)); }
+    else { checks.push(ck("DKIM","unknown",0,null,"No DKIM key found on the "+DKIM_SELECTORS.length+" common selectors checked. This does not show that DKIM is absent: a key published under another selector cannot be seen from DNS alone.","If you don't sign mail yet, turn on DKIM in your mail provider and publish the key it gives you. If you do, your provider's selector is not one of the common ones checked.")); }
 
     dmarc = dmarcTxt.find(function(t){return /v=DMARC1/i.test(t);});
     if(dmarc){
@@ -1106,8 +1067,8 @@
   }
 
   function grade(score){
-    if(score>=95) return {g:"A+",tier:"SOVEREIGN",color:"var(--signal)",desc:"the reference standard — fully armored"};
-    if(score>=85) return {g:"A", tier:"ARMORED", color:"var(--signal)",desc:"protected against impersonation"};
+    if(score>=95) return {g:"A+",tier:"SOVEREIGN",color:"var(--signal)",desc:"meets every check in the Standard"};
+    if(score>=85) return {g:"A", tier:"ARMORED", color:"var(--signal)",desc:"strong published defenses against impersonation"};
     if(score>=70) return {g:"B", tier:"GUARDED", color:"var(--signal)",desc:"solid, with room to harden"};
     if(score>=50) return {g:"C", tier:"PARTIAL", color:"var(--amber)", desc:"gaps a spoofer can use"};
     if(score>=30) return {g:"D", tier:"EXPOSED", color:"var(--noise)", desc:"weak controls — easily spoofed"};
@@ -1127,7 +1088,7 @@
       "grade  : "+m.g+" ("+m.tier+") — "+res.score+"/100",
       "date   : "+today(), ""];
     res.checks.forEach(function(c){
-      var st=c.st==="pass"?"PASS":(c.st==="warn"?"WEAK":"FAIL");
+      var st=c.st==="pass"?"PASS":(c.st==="warn"?"WEAK":(c.st==="unknown"?"NOT FOUND":"FAIL"));
       lines.push("["+st+"] "+c.k+" — "+c.detail);
       if(c.fix) lines.push("         fix: "+c.fix);
     });
@@ -1159,14 +1120,21 @@
     return '<a href="'+href+'" target="_blank" rel="noopener" title="'+safe+' — graded '+m.g+' by SpamCrackers">'+svg+'</a>';
   }
 
-  function renderDomain(d, res, sampled){
+  // No grade: DNS did not answer everything a verdict rests on (SC-PSI-001).
+  function renderNoVerdict(d, a){
+    var title = a.state==="nxdomain" ? "DOMAIN NOT FOUND" : (a.state==="unavailable" ? "DNS UNAVAILABLE" : "INCOMPLETE ANSWER");
+    out.innerHTML='<div class="seal"><div class="seal-grade" style="color:var(--mute);border-color:var(--mute)">—</div>'
+      +'<div class="seal-meta"><div class="seal-domain">'+escapeHtml(d)+'</div>'
+      +'<div class="seal-tier" style="color:var(--amber)">'+title+' · no grade</div>'
+      +'<div class="seal-std">SpamCrackers Standard v1.0 · '+today()+'</div></div></div>'
+      +'<p class="mono" style="font-size:var(--step--1);color:var(--ink-dim);margin-top:.8rem;letter-spacing:.04em">→ '+escapeHtml(a.reason)+'</p>'
+      +(a.state==="nxdomain" ? '' : '<p class="mono" style="font-size:var(--step--1);color:var(--mute);margin-top:.4rem">No grade is shown, because a grade from partial evidence could be wrong. Try again in a moment.</p>');
+    try{ history.replaceState(null,"","#scan="+encodeURIComponent(d)); }catch(_){}
+  }
+
+  function renderDomain(d, res){
     var m = grade(res.score);
     out.innerHTML="";
-    if(sampled){
-      var b=document.createElement("div"); b.className="lab-banner";
-      b.innerHTML='<b>Preview sandbox:</b> live DNS is blocked here, so this is a <b>sample</b> readout. Deployed on spamcrackers.com it queries your real records.';
-      out.appendChild(b);
-    }
     var seal=document.createElement("div"); seal.className="seal";
     seal.innerHTML='<div class="seal-grade" style="color:'+m.color+';border-color:'+m.color+'">'+m.g+'</div>'
       +'<div class="seal-meta"><div class="seal-domain">'+escapeHtml(d)+'</div>'
@@ -1181,7 +1149,7 @@
     res.checks.forEach(function(c){
       var el=document.createElement("div"); el.className="check "+c.st;
       var dot=c.st==="pass"?"●":(c.st==="warn"?"◐":"○");
-      var stt=c.st==="pass"?"pass":(c.st==="warn"?"weak":"fail");
+      var stt=c.st==="pass"?"pass":(c.st==="warn"?"weak":(c.st==="unknown"?"not found":"fail"));
       var html='<div class="check-head"><span class="dot">'+dot+'</span><span class="k">'+c.k+'</span><span class="st">'+stt+'</span></div>';
       html+='<div class="detail">'+c.detail+'</div>';
       if(c.record) html+='<div class="detail" style="color:var(--mute)">'+escapeHtml(c.record)+'</div>';
@@ -1227,38 +1195,37 @@
     ref.innerHTML='Graded and referenced against the <a href="/intelligence/">Email Abuse Intelligence</a> model. <a href="/playbook/">Fix any gaps →</a>';
     out.appendChild(ref);
     requestAnimationFrame(function(){ fill.style.width=res.score+"%"; });
-    if(!sampled){ addToLedger(d, m, res.score); }
+    addToLedger(d, m, res.score);
     try{ history.replaceState(null,"","#scan="+encodeURIComponent(d)); }catch(_){}
   }
 
   function doDomainChecks(d){
     out.innerHTML='<div class="lab-idle">resolving DNS for <span style="color:var(--signal)">'+escapeHtml(d)+'</span> <span class="blink">▍</span></div>';
-    var dkimQueries = DKIM_SELECTORS.map(function(sel){
-      return dohQuery(sel+"._domainkey."+d, "TXT").then(function(j){
-        var recs=txtRecords(j);
-        var hit=recs.find(function(r){return /v=DKIM1/i.test(r) && /(^|;)\s*p=\s*[A-Za-z0-9+/]/.test(r);}) || recs.find(function(r){return /(^|;)\s*p=[A-Za-z0-9+/]{20,}/.test(r);});
-        return hit ? {sel:sel, rec:hit} : null;
-      }).catch(function(){ return null; });
-    });
+    // Every lookup resolves: a transport failure becomes null, never a guess.
+    function q(name,type){ return dohQuery(name,type).catch(function(){ return null; }); }
     Promise.all([
-      dohQuery(d,"TXT"),
-      dohQuery("_dmarc."+d,"TXT").catch(function(){return {};}),
-      dohQuery(d,"MX").catch(function(){return {};}),
-      Promise.all(dkimQueries)
+      q(d,"TXT"),
+      q("_dmarc."+d,"TXT"),
+      q(d,"MX"),
+      Promise.all(DKIM_SELECTORS.map(function(sel){ return q(sel+"._domainkey."+d,"TXT"); }))
     ]).then(function(r){
-      var spfTxt=txtRecords(r[0]);
-      var dmarcTxt=txtRecords(r[1]);
-      var mx=(r[2] && r[2].Answer)?r[2].Answer.filter(function(a){return a.type===15;}):[];
-      var dkimHit=r[3].filter(Boolean)[0]||null;
-      renderDomain(d, buildDomainResult(spfTxt, dmarcTxt, mx, dkimHit), false);
+      var ev={root:r[0], dmarc:r[1], mx:r[2], dkim:r[3]};
+      var a=SCTool.assessEvidence(ev);
+      if(a.state!=="complete"){ renderNoVerdict(d,a); return; }
+      var mx=SCTool.answers(r[2],15);
+      var dkimHit=SCTool.findDkim(r[3], DKIM_SELECTORS);
+      renderDomain(d, buildDomainResult(txtRecords(r[0]), txtRecords(r[1]), mx, dkimHit));
     }).catch(function(){
-      renderDomain(d, SAMPLE_DOMAIN, true);
+      // Any unexpected processing error ends in an explicit non-verdict,
+      // replacing whatever was on screen (no stale grade).
+      renderNoVerdict(d, {state:"incomplete", reason:"The answers could not be processed, so no grade is given."});
     });
   }
 
   function runDomain(){
-    var d = cleanDomain(domainInput.value);
-    if(!d || d.indexOf(".")===-1){ out.innerHTML='<div class="lab-err">✕ enter a valid domain, e.g. yourcompany.com</div>'; return; }
+    var n = SCTool.normalizeDomain(domainInput.value);
+    if(!n.ok){ out.innerHTML='<div class="lab-err">✕ '+escapeHtml(n.reason)+'</div>'; return; }
+    var d = n.domain;
     domainInput.value = d;
     crackAnimation(d, function(){ doDomainChecks(d); });
   }
@@ -1305,22 +1272,31 @@
   var REG_DOMAINS = ["google.com","github.com","stripe.com","cloudflare.com","microsoft.com","paypal.com"];
   var regGrid=document.getElementById("reggrid"), regBanner=document.getElementById("regbanner"), regRan=false;
   function regId(d){ return "reg-"+d.replace(/[^a-z0-9]/g,""); }
+  // Resolves to a grade, or null when the evidence is incomplete; rejects only
+  // when the resolver could not be reached at all.
   function liteGrade(d){
-    return Promise.all([dohQuery(d,"TXT"), dohQuery("_dmarc."+d,"TXT").catch(function(){return {};}), dohQuery(d,"MX").catch(function(){return {};})]).then(function(r){
-      var spf=txtRecords(r[0]).find(function(t){return /^v=spf1/i.test(t);});
-      var dmarcRec=txtRecords(r[1]).find(function(t){return /v=DMARC1/i.test(t);});
-      var mx=(r[2]&&r[2].Answer)?r[2].Answer.filter(function(a){return a.type===15;}).length:0;
-      var s=0, p="none";
-      if(spf){ s += /-all\b/.test(spf)?25:(/~all\b/.test(spf)?18:10); }
-      if(dmarcRec){ p=((dmarcRec.match(/p=([a-z]+)/i)||[])[1]||"none").toLowerCase(); s += p==="reject"?25:(p==="quarantine"?20:10); }
-      if(mx) s+=25;
-      return {score:Math.round(s/75*100), dmarc:dmarcRec?p:"none"};
+    function q(name,type){ return dohQuery(name,type).catch(function(){ return null; }); }
+    return Promise.all([q(d,"TXT"), q("_dmarc."+d,"TXT"), q(d,"MX")]).then(function(r){
+      var a=SCTool.assessEvidence({root:r[0], dmarc:r[1], mx:r[2]});
+      if(a.state==="unavailable") throw new Error("dns unavailable");
+      if(a.state!=="complete") return null;
+      try{ return liteScore(r); }catch(_){ return null; } // unexpected error: no grade
     });
+  }
+  function liteScore(r){
+    var spf=txtRecords(r[0]).find(function(t){return /^v=spf1/i.test(t);});
+    var dmarcRec=txtRecords(r[1]).find(function(t){return /v=DMARC1/i.test(t);});
+    var mx=SCTool.answers(r[2],15).length;
+    var s=0, p="none";
+    if(spf){ s += /-all\b/.test(spf)?25:(/~all\b/.test(spf)?18:10); }
+    if(dmarcRec){ p=((dmarcRec.match(/p=([a-z]+)/i)||[])[1]||"none").toLowerCase(); s += p==="reject"?25:(p==="quarantine"?20:10); }
+    if(mx) s+=25;
+    return {score:Math.round(s/75*100), dmarc:dmarcRec?p:"none"};
   }
   function paintReg(d,res){
     var c=document.getElementById(regId(d)); if(!c) return;
     var ge=c.querySelector(".reg-grade"), ne=c.querySelector(".reg-note");
-    if(!res){ ge.textContent="—"; ne.textContent="no signal"; c.classList.add("in"); return; }
+    if(!res){ ge.textContent="—"; ne.textContent="incomplete DNS answer"; c.classList.add("in"); return; }
     var m=grade(res.score); ge.textContent=m.g; ge.style.color=m.color; ne.textContent="DMARC "+res.dmarc; c.classList.add("in");
   }
   function runRegistry(){
@@ -1337,8 +1313,8 @@
         .catch(function(){
           if(i===0){
             regBanner.hidden=false;
-            regBanner.innerHTML='<b>Preview sandbox:</b> live DNS is blocked here. On spamcrackers.com this index grades each domain in real time.';
-            REG_DOMAINS.forEach(function(dd){ var c=document.getElementById(regId(dd)); if(c){ c.querySelector(".reg-grade").textContent="live"; c.querySelector(".reg-note").textContent="deploy to run"; c.classList.add("in"); } });
+            regBanner.innerHTML='<b>DNS unavailable:</b> this browser could not reach the DNS resolver, so no grades are shown.';
+            REG_DOMAINS.forEach(function(dd){ var c=document.getElementById(regId(dd)); if(c){ c.querySelector(".reg-grade").textContent="—"; c.querySelector(".reg-note").textContent="unavailable"; c.classList.add("in"); } });
           } else { paintReg(d,null); next(i+1); }
         });
     })(0);
@@ -1355,8 +1331,9 @@
     var h=(location.hash||"").match(/scan=([^&]+)/);
     var raw = q ? q[1] : (h ? h[1] : null);
     if(!raw) return;
-    var d=cleanDomain(decodeURIComponent(raw));
-    if(d && d.indexOf(".")>-1){
+    var n; try{ n=SCTool.normalizeDomain(decodeURIComponent(raw)); }catch(_){ return; }
+    var d=n.ok?n.domain:null;
+    if(d){
       switchTab("domain"); domainInput.value=d;
       var lab=document.getElementById("lab");
       setTimeout(function(){ if(lab) lab.scrollIntoView({behavior:reduce?"auto":"smooth"}); runDomain(); }, 500);

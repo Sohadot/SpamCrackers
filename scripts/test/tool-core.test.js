@@ -1,0 +1,279 @@
+// Offline regression tests for the homepage tool core (SC-PSI-001 Phase 1:
+// SC-01 DNS failure, SC-02 "clean" verdicts, SC-03 nonexistent domains).
+// All inputs are synthetic. Run: node --test scripts/test/tool-core.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const T = require("../../tool-core.js");
+
+const ok = (answers = []) => ({ Status: 0, Answer: answers });
+const nx = () => ({ Status: 3 });
+const servfail = () => ({ Status: 2 });
+const refused = () => ({ Status: 5 });
+const txt = (data) => ({ type: 16, data: `"${data}"` });
+const mxa = (data) => ({ type: 15, data });
+const SEL = 19;
+const dkimNone = () => Array.from({ length: SEL }, nx);
+
+function full(over = {}) {
+  return Object.assign({
+    root: ok([txt("v=spf1 -all")]),
+    dmarc: ok([txt("v=DMARC1; p=reject")]),
+    mx: ok([mxa("10 mx.example.net.")]),
+    dkim: dkimNone(),
+  }, over);
+}
+
+/* ---------- SC-01: DNS transport failure never yields a verdict ---------- */
+
+test("SC-01: resolver unreachable -> unavailable, no verdict", () => {
+  const a = T.assessEvidence({ root: null, dmarc: null, mx: null, dkim: Array(SEL).fill(null) });
+  assert.equal(a.state, "unavailable");
+});
+
+test("SC-01: partial transport failure (MX missing) -> incomplete", () => {
+  assert.equal(T.assessEvidence(full({ mx: null })).state, "incomplete");
+});
+
+test("SC-01: partial transport failure (DMARC missing) -> incomplete", () => {
+  assert.equal(T.assessEvidence(full({ dmarc: null })).state, "incomplete");
+});
+
+test("SC-01: DKIM lookups failed and no key found -> incomplete, not 'no DKIM'", () => {
+  const dkim = dkimNone(); dkim[3] = null; dkim[7] = servfail();
+  const a = T.assessEvidence(full({ dkim }));
+  assert.equal(a.state, "incomplete");
+  assert.match(a.reason, /2 of 19/);
+});
+
+test("SC-01: DKIM key found even though another selector failed -> complete", () => {
+  const dkim = dkimNone(); dkim[0] = ok([txt("v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEB")]); dkim[5] = null;
+  assert.equal(T.assessEvidence(full({ dkim })).state, "complete");
+});
+
+test("SC-01: index.html no longer carries a sample readout fallback", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.doesNotMatch(html, /SAMPLE_DOMAIN/);
+  assert.doesNotMatch(html, /Preview sandbox/);
+  assert.doesNotMatch(html, /sample<\/b> readout/);
+});
+
+/* ---------- SC-03: nonexistent domains and DNS error statuses ---------- */
+
+test("SC-03: NXDOMAIN for the domain -> nxdomain, no grade", () => {
+  const a = T.assessEvidence({ root: nx(), dmarc: nx(), mx: nx(), dkim: dkimNone() });
+  assert.equal(a.state, "nxdomain");
+});
+
+test("SC-03: NXDOMAIN on TXT but MX answered -> incomplete (contradiction)", () => {
+  assert.equal(T.assessEvidence(full({ root: nx() })).state, "incomplete");
+});
+
+for (const [name, resp] of [["SERVFAIL", servfail], ["REFUSED", refused]]) {
+  test(`SC-03: ${name} on the domain -> incomplete`, () => {
+    assert.equal(T.assessEvidence(full({ root: resp() })).state, "incomplete");
+  });
+  test(`SC-03: ${name} on MX -> incomplete`, () => {
+    assert.equal(T.assessEvidence(full({ mx: resp() })).state, "incomplete");
+  });
+  test(`SC-03: ${name} on _dmarc -> incomplete`, () => {
+    assert.equal(T.assessEvidence(full({ dmarc: resp() })).state, "incomplete");
+  });
+}
+
+test("SC-03: malformed DoH body (no Status) -> treated as an error", () => {
+  assert.equal(T.dnsOutcome({ Answer: [] }), "error");
+  assert.equal(T.assessEvidence(full({ mx: {} })).state, "incomplete");
+});
+
+test("existing domain with no DMARC (_dmarc NXDOMAIN) and no MX answers -> complete", () => {
+  assert.equal(T.assessEvidence(full({ dmarc: nx(), mx: ok([]) })).state, "complete");
+});
+
+test("lite grading (no DKIM array) ignores DKIM", () => {
+  const e = full(); delete e.dkim;
+  assert.equal(T.assessEvidence(e).state, "complete");
+});
+
+/* ---------- domain input ---------- */
+
+test("input: URL forms are normalized", () => {
+  assert.deepEqual(T.normalizeDomain("https://www.Example.com/path?x=1"), { ok: true, domain: "example.com" });
+  assert.deepEqual(T.normalizeDomain("example.com."), { ok: true, domain: "example.com" });
+});
+
+test("input: an Arabic IDN is rejected instead of collapsing to '.'", () => {
+  const r = T.normalizeDomain("مثال.مصر");
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /punycode/);
+});
+
+test("input: punycode IDN is accepted", () => {
+  assert.equal(T.normalizeDomain("xn--mgbh0fb.xn--wgbh1c").ok, true);
+});
+
+test("input: invalid shapes are rejected", () => {
+  for (const bad of ["", ".", "..", "localhost", "-a.com", "a-.com", "a..com", "exa mple.com", "example.c0m", "<b>x</b>.com"]) {
+    assert.equal(T.normalizeDomain(bad).ok, false, bad);
+  }
+});
+
+/* ---------- SC-02: the message heuristic never asserts "clean" ---------- */
+
+const NEVER_CLEAN = /clean|safe|legitimate|passed/i;
+
+function assertNoCleanClaim(r) {
+  assert.doesNotMatch(r.verdict.label, NEVER_CLEAN);
+  assert.doesNotMatch(r.verdict.desc.replace(/not a sign that the message is safe/, ""), NEVER_CLEAN);
+  for (const f of r.factors) assert.doesNotMatch(f.label, NEVER_CLEAN, f.label);
+}
+
+test("SC-02: the originally missed invoice phishing is not called clean", () => {
+  const r = T.analyzeMessage("Hello, your invoice #4471 is ready. Please review and sign in to view it here: https://docu-sharefile.net/view?id=4471. Thanks, Accounts team");
+  assert.equal(r.verdict.key, "inconclusive");
+  assert.equal(r.verdict.label, "INCONCLUSIVE");
+  assert.match(r.verdict.desc, /not a sign that the message is safe/);
+  assertNoCleanClaim(r);
+});
+
+test("SC-02: a benign message is inconclusive, not 'SIGNAL / passed clean'", () => {
+  const r = T.analyzeMessage("Hi Sara, thanks for the Q3 report. Could we grab 20 minutes on Thursday? Best, Omar");
+  assert.equal(r.verdict.key, "inconclusive");
+  assertNoCleanClaim(r);
+});
+
+test("SC-02/SC-07: Arabic phishing is flagged as outside the rules' language", () => {
+  const r = T.analyzeMessage("عزيزي العميل، تم إيقاف حسابك البنكي مؤقتاً. يرجى تأكيد بياناتك فوراً عبر الرابط التالي: http://bank-secure-check.example/ar");
+  assert.equal(r.nonEnglish, true);
+  assert.equal(r.verdict.key, "inconclusive");
+  assert.match(r.verdict.desc, /only read English/);
+  assertNoCleanClaim(r);
+});
+
+test("SC-02/SC-07: Arabic spam giveaway is not called clean", () => {
+  const r = T.analyzeMessage("مبروك! لقد ربحت جائزة قيمتها ألف دولار، اضغط هنا الآن للمطالبة بها قبل انتهاء العرض");
+  assert.notEqual(r.verdict.key, "noise");
+  assertNoCleanClaim(r);
+});
+
+test("SC-02: weak matches below threshold read 'WEAK SIGNALS', not clean", () => {
+  const r = T.analyzeMessage("Get 20% off this week — free shipping on all orders. Shop at https://shop.example.com");
+  assert.equal(r.verdict.key, "inconclusive");
+  assert.equal(r.verdict.label, "WEAK SIGNALS");
+  assertNoCleanClaim(r);
+});
+
+test("SC-02: useful positive warnings are preserved (site samples)", () => {
+  const spam = T.analyzeMessage("CONGRATULATIONS!!! You have been SELECTED to WIN a FREE $1000 gift card!!! Click here NOW to claim your PRIZE before it expires!!! 100% FREE, no credit card needed. Act fast — limited time offer!!! http://bit.ly/claim-prize-now");
+  assert.equal(spam.verdict.key, "noise");
+  const phish = T.analyzeMessage("Dear Customer, We detected unusual activity on your account. Your account will be SUSPENDED within 24 hours unless you verify your identity immediately. Please confirm your password and banking details here: http://secure-account-verify.ru/login");
+  assert.equal(phish.verdict.key, "noise");
+  assert.ok(phish.factors.some((f) => f.hit && /credentials/.test(f.label)));
+});
+
+test("SC-02: empty input returns null", () => {
+  assert.equal(T.analyzeMessage("   "), null);
+});
+
+test("SC-02: index.html no longer promises 'Real mail passes clean'", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.doesNotMatch(html, /passes clean|passed clean/);
+});
+
+/* ---------- GM review (Dec 17): response shape, truncation, DKIM evidence ---------- */
+
+test("response shape: truncated (TC) answers are unusable", () => {
+  assert.equal(T.dnsOutcome({ Status: 0, TC: true, Answer: [] }), "error");
+  assert.equal(T.assessEvidence(full({ root: { Status: 0, TC: true, Answer: [txt("v=spf1 -all")] } })).state, "incomplete");
+  assert.equal(T.assessEvidence(full({ mx: { Status: 0, TC: true } })).state, "incomplete");
+});
+
+test("response shape: malformed Answer is unusable", () => {
+  for (const bad of [{ Status: 0, Answer: "x" }, { Status: 0, Answer: [null] }, { Status: 0, Answer: [{ type: "16", data: "a" }] },
+    { Status: 0, Answer: [{ type: 16 }] }, [], "ok", 42, { Status: "0" }]) {
+    assert.equal(T.dnsOutcome(bad), "error", JSON.stringify(bad));
+  }
+  assert.equal(T.assessEvidence(full({ dmarc: { Status: 0, Answer: [{ type: 16, data: 7 }] } })).state, "incomplete");
+});
+
+test("answers()/txtRecords() return nothing from unusable responses", () => {
+  assert.deepEqual(T.txtRecords({ Status: 2, Answer: [txt("v=spf1 -all")] }), []);
+  assert.deepEqual(T.txtRecords({ Status: 0, TC: true, Answer: [txt("v=spf1 -all")] }), []);
+  assert.deepEqual(T.answers({ Status: 0, Answer: [mxa("10 mx.example.net.")] }, 15).length, 1);
+});
+
+test("findDkim ignores keys inside SERVFAIL or truncated responses", () => {
+  const key = txt("v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEB");
+  assert.equal(T.findDkim([{ Status: 2, Answer: [key] }]), null);
+  assert.equal(T.findDkim([{ Status: 0, TC: true, Answer: [key] }]), null);
+  const hit = T.findDkim([nx(), ok([key])], ["a", "b"]);
+  assert.equal(hit.sel, "b");
+});
+
+test("DKIM key only inside a SERVFAIL response -> incomplete, not a pass", () => {
+  const dkim = dkimNone(); dkim[2] = { Status: 2, Answer: [txt("v=DKIM1; p=MIGfMA0GCSqGSIb3DQEB")] };
+  assert.equal(T.assessEvidence(full({ dkim })).state, "incomplete");
+});
+
+test("DKIM: all selectors answered with no key -> complete (reported as 'not found', not 'absent')", () => {
+  assert.equal(T.assessEvidence(full()).state, "complete");
+  assert.equal(T.findDkim(dkimNone()), null);
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.match(html, /ck\("DKIM","unknown",0,null,"No DKIM key found on the "\+DKIM_SELECTORS\.length\+" common selectors checked\. This does not show that DKIM is absent/);
+  assert.doesNotMatch(html, /Receivers can't verify your signature/);
+});
+
+test("assurance wording: no 'fully armored' or blanket protection claims in grades", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.doesNotMatch(html, /fully armored|desc:"protected against impersonation"|can be cryptographically verified/);
+});
+
+test("reasons name the cause: truncated, malformed, SERVFAIL", () => {
+  assert.match(T.assessEvidence(full({ root: { Status: 0, TC: true } })).reason, /truncated answer/);
+  assert.match(T.assessEvidence(full({ mx: { Status: 0, Answer: "x" } })).reason, /malformed answer/);
+  assert.match(T.assessEvidence(full({ root: servfail() })).reason, /status 2 SERVFAIL/);
+});
+
+/* ---------- GM PR #49 review: NOERROR with no records (NODATA) omits Answer ---------- */
+
+// Shape of a real DoH NODATA reply: Question and Authority, no Answer key.
+const nodata = (name, type) => ({ Status: 0, TC: false, RD: true, RA: true, AD: false, CD: false,
+  Question: [{ name, type }], Authority: [{ name: "example.com.", type: 6, TTL: 900, data: "ns.example.net. hostmaster.example.com. 1 7200 900 1209600 86400" }] });
+
+test("NODATA: answers()/txtRecords() return [] instead of throwing", () => {
+  assert.deepEqual(T.answers(nodata("example.com.", 15), 15), []);
+  assert.deepEqual(T.txtRecords(nodata("example.com.", 16)), []);
+  assert.equal(T.dnsOutcome(nodata("example.com.", 16)), "ok");
+});
+
+test("NODATA on root TXT, MX, DMARC and every DKIM selector -> complete, nothing found", () => {
+  const ev = { root: nodata("example.com.", 16), dmarc: nodata("_dmarc.example.com.", 16),
+    mx: nodata("example.com.", 15), dkim: Array.from({ length: SEL }, () => nodata("s._domainkey.example.com.", 16)) };
+  assert.equal(T.assessEvidence(ev).state, "complete");
+  assert.equal(T.findDkim(ev.dkim), null);
+  assert.deepEqual(T.txtRecords(ev.root), []);
+  assert.deepEqual(T.answers(ev.mx, 15), []);
+});
+
+for (const key of ["root", "mx", "dmarc"]) {
+  test(`NODATA on ${key} alone -> complete, no throw`, () => {
+    const ev = full({ [key]: nodata("example.com.", key === "mx" ? 15 : 16) });
+    assert.equal(T.assessEvidence(ev).state, "complete");
+    assert.deepEqual(T.txtRecords(ev[key]), []);
+  });
+}
+
+test("NODATA on some DKIM selectors with a key on another -> key found", () => {
+  const dkim = Array.from({ length: SEL }, () => nodata("s._domainkey.example.com.", 16));
+  dkim[4] = ok([txt("v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEB")]);
+  const hit = T.findDkim(dkim, Array.from({ length: SEL }, (_, i) => "sel" + i));
+  assert.equal(hit.sel, "sel4");
+});
+
+test("index.html ends both DNS paths in an explicit non-verdict on unexpected errors", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.match(html, /\}\)\.catch\(function\(\)\{\s*\/\/ Any unexpected processing error[\s\S]{0,200}renderNoVerdict\(d, \{state:"incomplete"/);
+  assert.match(html, /try\{ return liteScore\(r\); \}catch\(_\)\{ return null; \}/);
+});
