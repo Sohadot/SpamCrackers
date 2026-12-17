@@ -24,15 +24,27 @@
 
   // One DoH response -> "ok" | "nxdomain" | "error".
   // A transport failure (fetch threw, non-2xx, bad JSON) must be passed as null.
+  // A truncated answer (TC) or one whose shape is not the DoH JSON format is
+  // unusable evidence, so it counts as an error.
   function dnsOutcome(json) {
-    if (!json || typeof json !== "object" || typeof json.Status !== "number") return "error";
+    if (!json || typeof json !== "object" || Array.isArray(json)) return "error";
+    if (typeof json.Status !== "number") return "error";
+    if (json.TC === true) return "error";
+    if (json.Answer !== undefined) {
+      if (!Array.isArray(json.Answer)) return "error";
+      for (var i = 0; i < json.Answer.length; i++) {
+        var a = json.Answer[i];
+        if (!a || typeof a !== "object" || typeof a.type !== "number" || typeof a.data !== "string") return "error";
+      }
+    }
     if (json.Status === RCODE.NOERROR) return "ok";
     if (json.Status === RCODE.NXDOMAIN) return "nxdomain";
     return "error";
   }
 
+  // Records of one type from a usable NOERROR answer; [] for anything else.
   function answers(json, type) {
-    if (!json || !Array.isArray(json.Answer)) return [];
+    if (dnsOutcome(json) !== "ok") return [];
     return json.Answer.filter(function (a) { return a && a.type === type; });
   }
 
@@ -58,7 +70,7 @@
       if (mxO === "ok") return { state: "incomplete", reason: "DNS gave contradictory answers about whether this domain exists." };
       return { state: "nxdomain", reason: "This domain does not exist in DNS (NXDOMAIN). There is nothing to grade." };
     }
-    if (rootO !== "ok") return { state: "incomplete", reason: "DNS returned an error for the domain's TXT records (status " + statusOf(ev.root) + ")." };
+    if (rootO !== "ok") return { state: "incomplete", reason: "DNS did not return a usable answer for the domain's TXT records (" + statusOf(ev.root) + ")." };
 
     if (ev.mx == null || dnsOutcome(ev.mx) !== "ok")
       return { state: "incomplete", reason: "The MX lookup did not return a usable answer" + suffix(ev.mx) + "." };
@@ -77,11 +89,20 @@
     return { state: "complete" };
   }
 
-  function statusOf(j) { return j && typeof j.Status === "number" ? j.Status : "no answer"; }
-  function suffix(j) { return j == null ? " (no response)" : " (status " + statusOf(j) + ")"; }
+  // Human-readable cause of an unusable answer.
+  function statusOf(j) {
+    if (j == null) return "no response";
+    if (typeof j !== "object" || typeof j.Status !== "number") return "malformed answer";
+    if (j.TC === true) return "truncated answer";
+    var names = { 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED" };
+    if (j.Status === 0) return "malformed answer";
+    return "status " + j.Status + (names[j.Status] ? " " + names[j.Status] : "");
+  }
+  function suffix(j) { return " (" + statusOf(j) + ")"; }
 
   function findDkim(list, selectors) {
     for (var i = 0; i < list.length; i++) {
+      if (dnsOutcome(list[i]) !== "ok") continue; // unusable answers prove nothing
       var recs = txtRecords(list[i]);
       var hit = recs.find(function (r) { return /v=DKIM1/i.test(r) && /(^|;)\s*p=\s*[A-Za-z0-9+/]/.test(r); }) ||
         recs.find(function (r) { return /(^|;)\s*p=[A-Za-z0-9+/]{20,}/.test(r); });

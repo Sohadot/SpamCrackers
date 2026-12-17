@@ -395,6 +395,7 @@
   .check.warn .st,.check.warn .dot{color:var(--amber)}
   .check.fail{border-color:color-mix(in srgb,var(--noise) 45%,var(--line))}
   .check.fail .st,.check.fail .dot{color:var(--noise)}
+  .check.unknown .st,.check.unknown .dot{color:var(--amber)}
   .check .dot{font-size:1.1em;line-height:1}
   .check .detail{margin-top:.5rem;color:var(--ink-dim);word-break:break-word;line-height:1.5}
   .check .fix{margin-top:.4rem;color:var(--amber)}
@@ -1046,8 +1047,8 @@
       else { score+=10; checks.push(ck("SPF","warn",10,spf,"SPF exists but ends with a neutral/permissive qualifier.","End your SPF record with -all to actually block spoofing.")); }
     } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Anyone can send mail as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
 
-    if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Messages can be cryptographically verified.",null)); }
-    else { checks.push(ck("DKIM","fail",0,null,"No DKIM key found on common selectors. Receivers can't verify your signature.","Turn on DKIM in your mail provider and publish the key it gives you.")); }
+    if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Receivers can verify messages signed with this key.",null)); }
+    else { checks.push(ck("DKIM","unknown",0,null,"No DKIM key found on the "+DKIM_SELECTORS.length+" common selectors checked. This does not show that DKIM is absent: a key published under another selector cannot be seen from DNS alone.","If you don't sign mail yet, turn on DKIM in your mail provider and publish the key it gives you. If you do, your provider's selector is not one of the common ones checked.")); }
 
     dmarc = dmarcTxt.find(function(t){return /v=DMARC1/i.test(t);});
     if(dmarc){
@@ -1066,8 +1067,8 @@
   }
 
   function grade(score){
-    if(score>=95) return {g:"A+",tier:"SOVEREIGN",color:"var(--signal)",desc:"the reference standard — fully armored"};
-    if(score>=85) return {g:"A", tier:"ARMORED", color:"var(--signal)",desc:"protected against impersonation"};
+    if(score>=95) return {g:"A+",tier:"SOVEREIGN",color:"var(--signal)",desc:"meets every check in the Standard"};
+    if(score>=85) return {g:"A", tier:"ARMORED", color:"var(--signal)",desc:"strong published defenses against impersonation"};
     if(score>=70) return {g:"B", tier:"GUARDED", color:"var(--signal)",desc:"solid, with room to harden"};
     if(score>=50) return {g:"C", tier:"PARTIAL", color:"var(--amber)", desc:"gaps a spoofer can use"};
     if(score>=30) return {g:"D", tier:"EXPOSED", color:"var(--noise)", desc:"weak controls — easily spoofed"};
@@ -1087,7 +1088,7 @@
       "grade  : "+m.g+" ("+m.tier+") — "+res.score+"/100",
       "date   : "+today(), ""];
     res.checks.forEach(function(c){
-      var st=c.st==="pass"?"PASS":(c.st==="warn"?"WEAK":"FAIL");
+      var st=c.st==="pass"?"PASS":(c.st==="warn"?"WEAK":(c.st==="unknown"?"NOT FOUND":"FAIL"));
       lines.push("["+st+"] "+c.k+" — "+c.detail);
       if(c.fix) lines.push("         fix: "+c.fix);
     });
@@ -1148,7 +1149,7 @@
     res.checks.forEach(function(c){
       var el=document.createElement("div"); el.className="check "+c.st;
       var dot=c.st==="pass"?"●":(c.st==="warn"?"◐":"○");
-      var stt=c.st==="pass"?"pass":(c.st==="warn"?"weak":"fail");
+      var stt=c.st==="pass"?"pass":(c.st==="warn"?"weak":(c.st==="unknown"?"not found":"fail"));
       var html='<div class="check-head"><span class="dot">'+dot+'</span><span class="k">'+c.k+'</span><span class="st">'+stt+'</span></div>';
       html+='<div class="detail">'+c.detail+'</div>';
       if(c.record) html+='<div class="detail" style="color:var(--mute)">'+escapeHtml(c.record)+'</div>';

@@ -181,3 +181,57 @@ test("SC-02: index.html no longer promises 'Real mail passes clean'", () => {
   const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
   assert.doesNotMatch(html, /passes clean|passed clean/);
 });
+
+/* ---------- GM review (Dec 17): response shape, truncation, DKIM evidence ---------- */
+
+test("response shape: truncated (TC) answers are unusable", () => {
+  assert.equal(T.dnsOutcome({ Status: 0, TC: true, Answer: [] }), "error");
+  assert.equal(T.assessEvidence(full({ root: { Status: 0, TC: true, Answer: [txt("v=spf1 -all")] } })).state, "incomplete");
+  assert.equal(T.assessEvidence(full({ mx: { Status: 0, TC: true } })).state, "incomplete");
+});
+
+test("response shape: malformed Answer is unusable", () => {
+  for (const bad of [{ Status: 0, Answer: "x" }, { Status: 0, Answer: [null] }, { Status: 0, Answer: [{ type: "16", data: "a" }] },
+    { Status: 0, Answer: [{ type: 16 }] }, [], "ok", 42, { Status: "0" }]) {
+    assert.equal(T.dnsOutcome(bad), "error", JSON.stringify(bad));
+  }
+  assert.equal(T.assessEvidence(full({ dmarc: { Status: 0, Answer: [{ type: 16, data: 7 }] } })).state, "incomplete");
+});
+
+test("answers()/txtRecords() return nothing from unusable responses", () => {
+  assert.deepEqual(T.txtRecords({ Status: 2, Answer: [txt("v=spf1 -all")] }), []);
+  assert.deepEqual(T.txtRecords({ Status: 0, TC: true, Answer: [txt("v=spf1 -all")] }), []);
+  assert.deepEqual(T.answers({ Status: 0, Answer: [mxa("10 mx.example.net.")] }, 15).length, 1);
+});
+
+test("findDkim ignores keys inside SERVFAIL or truncated responses", () => {
+  const key = txt("v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEB");
+  assert.equal(T.findDkim([{ Status: 2, Answer: [key] }]), null);
+  assert.equal(T.findDkim([{ Status: 0, TC: true, Answer: [key] }]), null);
+  const hit = T.findDkim([nx(), ok([key])], ["a", "b"]);
+  assert.equal(hit.sel, "b");
+});
+
+test("DKIM key only inside a SERVFAIL response -> incomplete, not a pass", () => {
+  const dkim = dkimNone(); dkim[2] = { Status: 2, Answer: [txt("v=DKIM1; p=MIGfMA0GCSqGSIb3DQEB")] };
+  assert.equal(T.assessEvidence(full({ dkim })).state, "incomplete");
+});
+
+test("DKIM: all selectors answered with no key -> complete (reported as 'not found', not 'absent')", () => {
+  assert.equal(T.assessEvidence(full()).state, "complete");
+  assert.equal(T.findDkim(dkimNone()), null);
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.match(html, /ck\("DKIM","unknown",0,null,"No DKIM key found on the "\+DKIM_SELECTORS\.length\+" common selectors checked\. This does not show that DKIM is absent/);
+  assert.doesNotMatch(html, /Receivers can't verify your signature/);
+});
+
+test("assurance wording: no 'fully armored' or blanket protection claims in grades", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.doesNotMatch(html, /fully armored|desc:"protected against impersonation"|can be cryptographically verified/);
+});
+
+test("reasons name the cause: truncated, malformed, SERVFAIL", () => {
+  assert.match(T.assessEvidence(full({ root: { Status: 0, TC: true } })).reason, /truncated answer/);
+  assert.match(T.assessEvidence(full({ mx: { Status: 0, Answer: "x" } })).reason, /malformed answer/);
+  assert.match(T.assessEvidence(full({ root: servfail() })).reason, /status 2 SERVFAIL/);
+});
