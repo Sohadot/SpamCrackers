@@ -1215,6 +1215,10 @@
       var mx=SCTool.answers(r[2],15);
       var dkimHit=SCTool.findDkim(r[3], DKIM_SELECTORS);
       renderDomain(d, buildDomainResult(txtRecords(r[0]), txtRecords(r[1]), mx, dkimHit));
+    }).catch(function(){
+      // Any unexpected processing error ends in an explicit non-verdict,
+      // replacing whatever was on screen (no stale grade).
+      renderNoVerdict(d, {state:"incomplete", reason:"The answers could not be processed, so no grade is given."});
     });
   }
 
@@ -1276,15 +1280,18 @@
       var a=SCTool.assessEvidence({root:r[0], dmarc:r[1], mx:r[2]});
       if(a.state==="unavailable") throw new Error("dns unavailable");
       if(a.state!=="complete") return null;
-      var spf=txtRecords(r[0]).find(function(t){return /^v=spf1/i.test(t);});
-      var dmarcRec=txtRecords(r[1]).find(function(t){return /v=DMARC1/i.test(t);});
-      var mx=SCTool.answers(r[2],15).length;
-      var s=0, p="none";
-      if(spf){ s += /-all\b/.test(spf)?25:(/~all\b/.test(spf)?18:10); }
-      if(dmarcRec){ p=((dmarcRec.match(/p=([a-z]+)/i)||[])[1]||"none").toLowerCase(); s += p==="reject"?25:(p==="quarantine"?20:10); }
-      if(mx) s+=25;
-      return {score:Math.round(s/75*100), dmarc:dmarcRec?p:"none"};
+      try{ return liteScore(r); }catch(_){ return null; } // unexpected error: no grade
     });
+  }
+  function liteScore(r){
+    var spf=txtRecords(r[0]).find(function(t){return /^v=spf1/i.test(t);});
+    var dmarcRec=txtRecords(r[1]).find(function(t){return /v=DMARC1/i.test(t);});
+    var mx=SCTool.answers(r[2],15).length;
+    var s=0, p="none";
+    if(spf){ s += /-all\b/.test(spf)?25:(/~all\b/.test(spf)?18:10); }
+    if(dmarcRec){ p=((dmarcRec.match(/p=([a-z]+)/i)||[])[1]||"none").toLowerCase(); s += p==="reject"?25:(p==="quarantine"?20:10); }
+    if(mx) s+=25;
+    return {score:Math.round(s/75*100), dmarc:dmarcRec?p:"none"};
   }
   function paintReg(d,res){
     var c=document.getElementById(regId(d)); if(!c) return;

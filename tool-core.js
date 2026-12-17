@@ -45,7 +45,8 @@
   // Records of one type from a usable NOERROR answer; [] for anything else.
   function answers(json, type) {
     if (dnsOutcome(json) !== "ok") return [];
-    return json.Answer.filter(function (a) { return a && a.type === type; });
+    // A NOERROR answer with no records (NODATA) legitimately omits Answer.
+    return (json.Answer || []).filter(function (a) { return a && a.type === type; });
   }
 
   function txtRecords(json) {

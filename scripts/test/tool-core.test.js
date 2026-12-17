@@ -235,3 +235,45 @@ test("reasons name the cause: truncated, malformed, SERVFAIL", () => {
   assert.match(T.assessEvidence(full({ mx: { Status: 0, Answer: "x" } })).reason, /malformed answer/);
   assert.match(T.assessEvidence(full({ root: servfail() })).reason, /status 2 SERVFAIL/);
 });
+
+/* ---------- GM PR #49 review: NOERROR with no records (NODATA) omits Answer ---------- */
+
+// Shape of a real DoH NODATA reply: Question and Authority, no Answer key.
+const nodata = (name, type) => ({ Status: 0, TC: false, RD: true, RA: true, AD: false, CD: false,
+  Question: [{ name, type }], Authority: [{ name: "example.com.", type: 6, TTL: 900, data: "ns.example.net. hostmaster.example.com. 1 7200 900 1209600 86400" }] });
+
+test("NODATA: answers()/txtRecords() return [] instead of throwing", () => {
+  assert.deepEqual(T.answers(nodata("example.com.", 15), 15), []);
+  assert.deepEqual(T.txtRecords(nodata("example.com.", 16)), []);
+  assert.equal(T.dnsOutcome(nodata("example.com.", 16)), "ok");
+});
+
+test("NODATA on root TXT, MX, DMARC and every DKIM selector -> complete, nothing found", () => {
+  const ev = { root: nodata("example.com.", 16), dmarc: nodata("_dmarc.example.com.", 16),
+    mx: nodata("example.com.", 15), dkim: Array.from({ length: SEL }, () => nodata("s._domainkey.example.com.", 16)) };
+  assert.equal(T.assessEvidence(ev).state, "complete");
+  assert.equal(T.findDkim(ev.dkim), null);
+  assert.deepEqual(T.txtRecords(ev.root), []);
+  assert.deepEqual(T.answers(ev.mx, 15), []);
+});
+
+for (const key of ["root", "mx", "dmarc"]) {
+  test(`NODATA on ${key} alone -> complete, no throw`, () => {
+    const ev = full({ [key]: nodata("example.com.", key === "mx" ? 15 : 16) });
+    assert.equal(T.assessEvidence(ev).state, "complete");
+    assert.deepEqual(T.txtRecords(ev[key]), []);
+  });
+}
+
+test("NODATA on some DKIM selectors with a key on another -> key found", () => {
+  const dkim = Array.from({ length: SEL }, () => nodata("s._domainkey.example.com.", 16));
+  dkim[4] = ok([txt("v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEB")]);
+  const hit = T.findDkim(dkim, Array.from({ length: SEL }, (_, i) => "sel" + i));
+  assert.equal(hit.sel, "sel4");
+});
+
+test("index.html ends both DNS paths in an explicit non-verdict on unexpected errors", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.match(html, /\}\)\.catch\(function\(\)\{\s*\/\/ Any unexpected processing error[\s\S]{0,200}renderNoVerdict\(d, \{state:"incomplete"/);
+  assert.match(html, /try\{ return liteScore\(r\); \}catch\(_\)\{ return null; \}/);
+});
