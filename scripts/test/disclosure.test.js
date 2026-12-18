@@ -522,4 +522,13 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
       assert.doesNotMatch(html, /carries neither|There is no attachment to sandbox|<h2>Nothing to detonate|[Ii]t carries no malware/, name + ": no categorical no-malware claim");
     }
   });
+
+  test("SC-PROM-001: scam pillar thesis does not claim scams never carry malicious code", () => {
+    const scam = fs.readFileSync(path.join(ROOT, "intelligence/scam/index.html"), "utf8");
+    assert.match(scam, /Many scams rely primarily on social engineering rather than malicious code/);
+    assert.match(scam, /Some also use malicious links, attachments or software\./);
+    assert.match(scam, /essential alongside technical detection/);
+    assert.doesNotMatch(scam, /carry no payload a scanner can catch|There is nothing to detonate|the defence is pattern recognition/);
+    assert.match(scam, /href="#matrix">broadcast, hook, trust, extraction, escalation and cash-out<\/a>/, "thesis links kept");
+  });
 }
