@@ -696,7 +696,7 @@
         <table class="std-table">
           <thead><tr><th>Pillar</th><th>What is read from public DNS</th><th class="wt">Full marks</th></tr></thead>
           <tbody>
-            <tr><td class="pk">SPF</td><td>A <code>v=spf1</code> record and its <code>all</code> qualifier</td><td class="wt">ends in -all</td></tr>
+            <tr><td class="pk">SPF</td><td>A <code>v=spf1</code> record and its <code>all</code> qualifier</td><td class="wt">first all term is -all</td></tr>
             <tr><td class="pk">DKIM</td><td>A public signing key on one of 19 probed selectors</td><td class="wt">key found on a probed selector</td></tr>
             <tr><td class="pk">DMARC</td><td>A <code>v=DMARC1</code> record and its <code>p=</code> policy</td><td class="wt">p=reject</td></tr>
             <tr><td class="pk">MX</td><td>MX records naming hosts designated to receive mail for the domain</td><td class="wt">at least one MX host</td></tr>
@@ -1049,14 +1049,14 @@
     var checks=[], score=0, spf, dmarc;
     spf = SCTool.parseSpf(spfTxt);
     var sp = SCTool.spfBucket(spf), SPF_TXT = {
-      hardfail: ["pass", "Hard-fail policy (-all): the record asks receivers to reject mail from servers it does not list.", null],
-      softfail: ["warn", "Soft-fail policy (~all): the record asks receivers to accept but mark mail from servers it does not list.", "Tighten to -all once you're sure every sender is listed."],
-      neutral: ["warn", "Neutral policy (?all): the record makes no claim about servers it does not list.", "End your SPF record with -all (or ~all while you check your senders)."],
-      pass: ["warn", "Permissive policy (+all): the record lets any server on the internet pass SPF.", "Replace +all with -all (or ~all while you check your senders)."],
+      hardfail: ["pass", "Hard fail (-all): mail from servers the record does not list gets an SPF result of fail. What a receiver then does with it is the receiver's decision.", null],
+      softfail: ["warn", "Soft fail (~all): mail from servers the record does not list gets an SPF result of softfail, a weaker signal than fail. What a receiver then does with it is the receiver's decision.", "Tighten to -all once you're sure every sender is listed."],
+      neutral: ["warn", "Neutral (?all): mail from servers the record does not list gets an SPF result of neutral — the record makes no claim about them.", "End your SPF record with -all (or ~all while you check your senders)."],
+      pass: ["warn", "Pass for everyone (+all): any server on the internet gets an SPF result of pass.", "Replace +all with -all (or ~all while you check your senders)."],
       redirect: ["warn", "The policy is delegated with redirect= and has no all term of its own. This check does not follow the redirect, so it gives no -all or ~all credit.", "If the redirect target ends in -all, this is a limit of the check, not of your setup."],
-      "no-all": ["warn", "The record has no all term and no redirect=, so mail from servers it does not list gets a neutral result.", "End your SPF record with -all (or ~all while you check your senders)."],
-      multiple: ["warn", "More than one SPF record is published. Receivers treat this as a permanent error (RFC 7208), so none of them is applied.", "Merge them into a single v=spf1 record."],
-      malformed: ["warn", "The record contains a term SPF does not allow" + (spf.reason ? " (" + spf.reason + ")" : "") + ". Receivers treat this as a permanent error (RFC 7208).", "Correct the record so every term is a valid SPF mechanism or modifier."]
+      "no-all": ["warn", "The record has no all term and no redirect=, so mail from servers it does not list gets an SPF result of neutral.", "End your SPF record with -all (or ~all while you check your senders)."],
+      multiple: ["warn", "More than one SPF record is published. Under RFC 7208 that gives an SPF result of permerror, so no record's policy is used.", "Merge them into a single v=spf1 record."],
+      malformed: ["warn", "The record contains a term SPF does not allow" + (spf.reason ? " (" + spf.reason + ")" : "") + ". Under RFC 7208 that gives an SPF result of permerror, so the record's policy is not used.", "Correct the record so every term is a valid SPF mechanism or modifier."]
     }[spf.kind];
     if(SPF_TXT){ score+=sp.points; checks.push(ck("SPF",SPF_TXT[0],sp.points,spf.record,SPF_TXT[1],SPF_TXT[2])); }
     else { checks.push(ck("SPF","fail",0,null,"No SPF record. Nothing published says which servers may send as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }

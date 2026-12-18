@@ -144,15 +144,83 @@
   var SPF_MECH = /^([+\-~?]?)(all|include|a|mx|ptr|ip4|ip6|exists)(?=$|[:\/])(.*)$/i;
   var SPF_MOD = /^([a-z][a-z0-9_.\-]*)=(.*)$/i;
 
-  // Is the text after a mechanism's name valid for that mechanism?
+  // ----- RFC 7208 §12 grammar for the text after a mechanism's name -----
+  // IPv4: four decimal octets 0-255 without leading zeros (qnum).
+  function spfIp4(t) {
+    var p = t.split(".");
+    return p.length === 4 && p.every(function (o) { return /^(0|[1-9]\d{0,2})$/.test(o) && +o <= 255; });
+  }
+  // IPv6 (RFC 4291 text form): 8 groups of 1-4 hex digits, at most one "::",
+  // optionally ending in an IPv4 address that stands for the last two groups.
+  function spfIp6(t) {
+    if (!/^[0-9a-f:.]+$/i.test(t)) return false;
+    var halves = t.split("::");
+    if (halves.length > 2) return false;
+    var groups = 0;
+    for (var h = 0; h < halves.length; h++) {
+      if (halves[h] === "") continue;
+      var g = halves[h].split(":");
+      for (var k = 0; k < g.length; k++) {
+        if (k === g.length - 1 && h === halves.length - 1 && g[k].indexOf(".") > -1) {
+          if (!spfIp4(g[k])) return false;
+          groups += 2;
+        } else if (/^[0-9a-f]{1,4}$/i.test(g[k])) groups += 1;
+        else return false;
+      }
+    }
+    return halves.length === 2 ? groups <= 7 : groups === 8;
+  }
+  function spfCidr(t, max) { return /^(0|[1-9]\d{0,2})$/.test(t) && +t <= max; }
+  // macro-string: literals %x21-24 / %x26-7E and macro-expands. A macro letter
+  // in a domain-spec is one of s l o d i p h v (c r t are only allowed in exp
+  // text); transformers are digits and an optional "r"; delimiters are
+  // . - + , / _ =  (RFC 7208 §7.1). Returns the tokens, or null if invalid.
+  function spfMacroTokens(t) {
+    var out = [], i = 0;
+    while (i < t.length) {
+      if (t.charAt(i) === "%") {
+        var m = /^%\{[slodiphv]\d*r?[.\-+,\/_=]*\}/i.exec(t.slice(i));
+        if (m) { out.push({ macro: true, text: m[0] }); i += m[0].length; continue; }
+        if (/^%[%_\-]/.test(t.slice(i, i + 2))) { out.push({ macro: true, text: t.slice(i, i + 2) }); i += 2; continue; }
+        return null;
+      }
+      var c = t.charCodeAt(i);
+      if (c < 0x21 || c > 0x7e) return null;
+      out.push({ macro: false, text: t.charAt(i) }); i++;
+    }
+    return out;
+  }
+  // domain-spec = macro-string domain-end; domain-end = "." toplabel ["."] / macro-expand
+  var SPF_TOPLABEL = /\.([A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*|[A-Za-z0-9]+-[A-Za-z0-9\-]*[A-Za-z0-9])\.?$/;
+  function spfDomainSpec(t) {
+    var tok = spfMacroTokens(t);
+    if (!tok || !tok.length) return false;
+    if (tok[tok.length - 1].macro) return true;
+    var lit = "";
+    for (var i = tok.length - 1; i >= 0 && !tok[i].macro; i--) lit = tok[i].text + lit;
+    return SPF_TOPLABEL.test(lit);
+  }
+  // [":" domain-spec] [ip4-cidr] ["//" ip6-cidr], as for a and mx.
+  function spfDualCidr(rest) {
+    var m = /^(.*?)(?:\/(\d+))?(?:\/\/(\d+))?$/.exec(rest);
+    var dom = m[1], c4 = m[2], c6 = m[3];
+    if (c4 !== undefined && !spfCidr(c4, 32)) return false;
+    if (c6 !== undefined && !spfCidr(c6, 128)) return false;
+    return dom === "" || (dom.charAt(0) === ":" && spfDomainSpec(dom.slice(1)));
+  }
   function spfArgOk(name, rest) {
+    var m;
     switch (name) {
       case "all": return rest === "";
-      case "include": case "exists": return /^:[^\s:\/]+$/.test(rest);
-      case "ip4": return /^:\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(rest);
-      case "ip6": return /^:[0-9a-f:.]*:[0-9a-f:.]*(\/\d{1,3})?$/i.test(rest);
-      case "a": case "mx": return /^(:[^\s:\/]+)?(\/\d{1,2})?(\/\/\d{1,3})?$/.test(rest);
-      case "ptr": return /^(:[^\s:\/]+)?$/.test(rest);
+      case "include": case "exists": return rest.charAt(0) === ":" && spfDomainSpec(rest.slice(1));
+      case "ptr": return rest === "" || (rest.charAt(0) === ":" && spfDomainSpec(rest.slice(1)));
+      case "a": case "mx": return spfDualCidr(rest);
+      case "ip4":
+        m = /^:([^\/]+)(?:\/(\d+))?$/.exec(rest);
+        return !!m && spfIp4(m[1]) && (m[2] === undefined || spfCidr(m[2], 32));
+      case "ip6":
+        m = /^:([^\/]+)(?:\/(\d+))?$/.exec(rest);
+        return !!m && spfIp6(m[1]) && (m[2] === undefined || spfCidr(m[2], 128));
     }
     return false;
   }
@@ -168,7 +236,10 @@
   //   "redirect"  no "all"; the policy is delegated with redirect= (not followed)
   //   "no-all"    no "all" and no redirect= (default result: neutral)
   // Mechanisms are read as whole terms, so "include:spf-all.example" is not
-  // "-all". DNS lookups inside the policy (include, a, mx...) are not made.
+  // "-all". Each term is checked against the RFC 7208 §12 grammar: IPv4/IPv6
+  // literals and prefix lengths within bounds, and domain-specs with valid
+  // macro syntax. Whether names exist is not checked: DNS lookups inside the
+  // policy (include, a, mx, redirect...) are not made.
   function parseSpf(txts) {
     var recs = (txts || []).filter(isSpfRecord);
     if (!recs.length) return { kind: "none", record: null };
@@ -188,9 +259,9 @@
       if (!md) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
       var mod = md[1].toLowerCase();
       if (mod === "redirect" || mod === "exp") {
-        if (!/^[^\s]+$/.test(md[2])) return { kind: "malformed", record: rec, reason: "empty " + mod + "=" };
+        if (!spfDomainSpec(md[2])) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
         if (mod === "redirect" ? ++redirect > 1 : ++exp > 1) return { kind: "malformed", record: rec, reason: "more than one " + mod + "=" };
-      }
+      } else if (!spfMacroTokens(md[2])) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
     }
     if (first) {
       var kind = { "-": "hardfail", "~": "softfail", "?": "neutral", "+": "pass" }[first];

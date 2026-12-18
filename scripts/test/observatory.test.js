@@ -73,10 +73,10 @@ test("success: full SPF -all + DMARC reject + MX scores 100 with evidence", asyn
 });
 
 test("success: multi-string TXT is joined exactly as before", async () => {
-  const t = zoneTransport({ "example.com TXT": [0, ['"v=spf1 include:a " "~all"']] }, healthy);
+  const t = zoneTransport({ "example.com TXT": [0, ['"v=spf1 include:a.example " "~all"']] }, healthy);
   const m = await core.measure("example.com", opts(t));
   assert.equal(m.spf, "~all");
-  assert.deepEqual(m.evidence.queries.spf.records, ["v=spf1 include:a ~all"]);
+  assert.deepEqual(m.evidence.queries.spf.records, ["v=spf1 include:a.example ~all"]);
 });
 
 // =========================================================================

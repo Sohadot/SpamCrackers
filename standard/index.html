@@ -411,7 +411,7 @@
 
         <tr>
           <td><span class="idchip">SPF</span></td>
-          <td class="pk">A published SPF record (<code>v=spf1</code>) and its <code>all</code> qualifier.<div class="rub-why">SPF lists the servers the domain says may send for it; <code>-all</code> asks receivers to fail anything else. The grade reads the published policy, not how a receiver applies it.</div></td>
+          <td class="pk">A published SPF record (<code>v=spf1</code>) and its <code>all</code> qualifier.<div class="rub-why">SPF lists the servers the domain says may send for it. For every other server, the first <code>all</code> term sets the SPF result: <code>-all</code> gives fail, <code>~all</code> softfail. The grade reads the published policy, not how a receiver applies it.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
