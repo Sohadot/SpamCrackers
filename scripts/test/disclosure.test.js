@@ -509,3 +509,35 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
     assert.equal(cards.find((c) => c.file === "intelligence/og/bec.png").sub, "Payment diversion and impersonation.");
   });
 }
+
+/* ---------- SC-PROM-001: BEC copy does not claim BEC never involves malware ---------- */
+{
+  const ROOT = path.join(__dirname, "../..");
+  test("SC-PROM-001: BEC pillar and glossary qualify malware claims consistently with the lede", () => {
+    const bec = fs.readFileSync(path.join(ROOT, "intelligence/bec/index.html"), "utf8");
+    const glossary = fs.readFileSync(path.join(ROOT, "glossary/index.html"), "utf8");
+    assert.match(bec, /it can occur with or without malware\./, "corrected lede kept");
+    assert.match(bec, /some also use malware\./, "thesis acknowledges malware-assisted BEC");
+    for (const [name, html] of [["bec", bec], ["glossary", glossary]]) {
+      assert.doesNotMatch(html, /carries neither|There is no attachment to sandbox|<h2>Nothing to detonate|[Ii]t carries no malware/, name + ": no categorical no-malware claim");
+    }
+  });
+
+  test("SC-PROM-001: scam pillar thesis does not claim scams never carry malicious code", () => {
+    const scam = fs.readFileSync(path.join(ROOT, "intelligence/scam/index.html"), "utf8");
+    assert.match(scam, /Many scams rely primarily on social engineering rather than malicious code/);
+    assert.match(scam, /Some also use malicious links, attachments or software\./);
+    assert.match(scam, /essential alongside technical detection/);
+    assert.doesNotMatch(scam, /carry no payload a scanner can catch|There is nothing to detonate|the defence is pattern recognition/);
+    assert.match(scam, /href="#matrix">broadcast, hook, trust, extraction, escalation and cash-out<\/a>/, "thesis links kept");
+  });
+
+  test("SC-PROM-001: scam lede, heading and social card are qualified consistently", () => {
+    const scam = fs.readFileSync(path.join(ROOT, "intelligence/scam/index.html"), "utf8");
+    const card = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8")).cards.find((c) => c.file === "intelligence/og/scam.png");
+    assert.match(scam, /Advance-fee, romance, investment, prize, employment and extortion fraud rely mainly on persuasion; some also use malicious links, attachments or software\./);
+    assert.match(scam, /<h2>The human is often the primary target\.<\/h2>/);
+    assert.equal(card.sub, "Trust, persuasion and deception.");
+    for (const t of [scam, card.sub, card.alt]) assert.doesNotMatch(t, /needs no code|persuasion alone|not the host/);
+  });
+}
