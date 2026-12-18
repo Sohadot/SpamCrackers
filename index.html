@@ -699,7 +699,7 @@
             <tr><td class="pk">SPF</td><td>A <code>v=spf1</code> record and its <code>all</code> qualifier</td><td class="wt">ends in -all</td></tr>
             <tr><td class="pk">DKIM</td><td>A public signing key on one of 19 probed selectors</td><td class="wt">key found on a probed selector</td></tr>
             <tr><td class="pk">DMARC</td><td>A <code>v=DMARC1</code> record and its <code>p=</code> policy</td><td class="wt">p=reject</td></tr>
-            <tr><td class="pk">MX</td><td>MX records naming hosts that accept mail for the domain</td><td class="wt">at least one MX host</td></tr>
+            <tr><td class="pk">MX</td><td>MX records naming hosts designated to receive mail for the domain</td><td class="wt">at least one MX host</td></tr>
           </tbody>
         </table>
       </div>
@@ -1047,12 +1047,19 @@
 
   function buildDomainResult(spfTxt, dmarcTxt, mx, dkimHit){
     var checks=[], score=0, spf, dmarc;
-    spf = spfTxt.find(function(t){return /^v=spf1/i.test(t);});
-    if(spf){
-      if(/-all\b/.test(spf)){ score+=25; checks.push(ck("SPF","pass",25,spf,"Hard-fail policy (-all): senders you didn't authorize are rejected.",null)); }
-      else if(/~all\b/.test(spf)){ score+=18; checks.push(ck("SPF","warn",18,spf,"Soft-fail (~all): spoofed mail is accepted but marked.","Tighten to -all once you're sure every sender is listed.")); }
-      else { score+=10; checks.push(ck("SPF","warn",10,spf,"SPF exists but ends with a neutral/permissive qualifier.","End your SPF record with -all to actually block spoofing.")); }
-    } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Nothing published says which servers may send as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
+    spf = SCTool.parseSpf(spfTxt);
+    var sp = SCTool.spfBucket(spf), SPF_TXT = {
+      hardfail: ["pass", "Hard-fail policy (-all): the record asks receivers to reject mail from servers it does not list.", null],
+      softfail: ["warn", "Soft-fail policy (~all): the record asks receivers to accept but mark mail from servers it does not list.", "Tighten to -all once you're sure every sender is listed."],
+      neutral: ["warn", "Neutral policy (?all): the record makes no claim about servers it does not list.", "End your SPF record with -all (or ~all while you check your senders)."],
+      pass: ["warn", "Permissive policy (+all): the record lets any server on the internet pass SPF.", "Replace +all with -all (or ~all while you check your senders)."],
+      redirect: ["warn", "The policy is delegated with redirect= and has no all term of its own. This check does not follow the redirect, so it gives no -all or ~all credit.", "If the redirect target ends in -all, this is a limit of the check, not of your setup."],
+      "no-all": ["warn", "The record has no all term and no redirect=, so mail from servers it does not list gets a neutral result.", "End your SPF record with -all (or ~all while you check your senders)."],
+      multiple: ["warn", "More than one SPF record is published. Receivers treat this as a permanent error (RFC 7208), so none of them is applied.", "Merge them into a single v=spf1 record."],
+      malformed: ["warn", "The record contains a term SPF does not allow" + (spf.reason ? " (" + spf.reason + ")" : "") + ". Receivers treat this as a permanent error (RFC 7208).", "Correct the record so every term is a valid SPF mechanism or modifier."]
+    }[spf.kind];
+    if(SPF_TXT){ score+=sp.points; checks.push(ck("SPF",SPF_TXT[0],sp.points,spf.record,SPF_TXT[1],SPF_TXT[2])); }
+    else { checks.push(ck("SPF","fail",0,null,"No SPF record. Nothing published says which servers may send as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
 
     if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Receivers can verify messages signed with this key.",null)); }
     else { checks.push(ck("DKIM","unknown",0,null,"No DKIM key found on the "+DKIM_SELECTORS.length+" common selectors checked. This does not show that DKIM is absent: a key published under another selector cannot be seen from DNS alone.","If you don't sign mail yet, turn on DKIM in your mail provider and publish the key it gives you. If you do, your provider's selector is not one of the common ones checked.")); }
@@ -1297,14 +1304,10 @@
     });
   }
   function liteScore(r){
-    var spf=txtRecords(r[0]).find(function(t){return /^v=spf1/i.test(t);});
-    var dmarcRec=txtRecords(r[1]).find(function(t){return /v=DMARC1/i.test(t);});
-    var mx=SCTool.answers(r[2],15).length;
-    var s=0, p="none";
-    if(spf){ s += /-all\b/.test(spf)?25:(/~all\b/.test(spf)?18:10); }
-    if(dmarcRec){ p=((dmarcRec.match(/p=([a-z]+)/i)||[])[1]||"none").toLowerCase(); s += p==="reject"?25:(p==="quarantine"?20:10); }
-    if(mx) s+=25;
-    return {score:Math.round(s/75*100), dmarc:dmarcRec?p:"none"};
+    // the same arithmetic as the weekly record and the Observatory (SCTool.liteAssess)
+    var a=SCTool.liteAssess(r[0], r[1], r[2]);
+    if(a.state!=="complete") return null;
+    return {score:a.score, dmarc:a.dmarc};
   }
   function paintReg(d,res){
     var c=document.getElementById(regId(d)); if(!c) return;

@@ -135,28 +135,102 @@
     return null;
   }
 
+  /* ---------- SPF policy (RFC 7208), shared by every grade ---------- */
+
+  // One SPF record is "v=spf1" followed by a space or the end of the string
+  // ("v=spf10" is not SPF). Everything else in the TXT set is ignored.
+  function isSpfRecord(t) { return /^v=spf1( |$)/i.test(String(t)); }
+
+  var SPF_MECH = /^([+\-~?]?)(all|include|a|mx|ptr|ip4|ip6|exists)(?=$|[:\/])(.*)$/i;
+  var SPF_MOD = /^([a-z][a-z0-9_.\-]*)=(.*)$/i;
+
+  // Is the text after a mechanism's name valid for that mechanism?
+  function spfArgOk(name, rest) {
+    switch (name) {
+      case "all": return rest === "";
+      case "include": case "exists": return /^:[^\s:\/]+$/.test(rest);
+      case "ip4": return /^:\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(rest);
+      case "ip6": return /^:[0-9a-f:.]*:[0-9a-f:.]*(\/\d{1,3})?$/i.test(rest);
+      case "a": case "mx": return /^(:[^\s:\/]+)?(\/\d{1,2})?(\/\/\d{1,3})?$/.test(rest);
+      case "ptr": return /^(:[^\s:\/]+)?$/.test(rest);
+    }
+    return false;
+  }
+
+  // The SPF policy a domain publishes, from all the TXT strings at its root.
+  // Returns {kind, record, qualifier?, reason?}. kind is one of:
+  //   "none"      no SPF record
+  //   "multiple"  more than one SPF record (RFC 7208 §4.5: permerror)
+  //   "malformed" a term the grammar does not allow (§4.6: permerror)
+  //   "hardfail" | "softfail" | "neutral" | "pass"
+  //               the qualifier of the FIRST "all" mechanism; terms after it
+  //               are never reached, and redirect= is ignored (§5.1, §6.1)
+  //   "redirect"  no "all"; the policy is delegated with redirect= (not followed)
+  //   "no-all"    no "all" and no redirect= (default result: neutral)
+  // Mechanisms are read as whole terms, so "include:spf-all.example" is not
+  // "-all". DNS lookups inside the policy (include, a, mx...) are not made.
+  function parseSpf(txts) {
+    var recs = (txts || []).filter(isSpfRecord);
+    if (!recs.length) return { kind: "none", record: null };
+    if (recs.length > 1) return { kind: "multiple", record: recs[0], count: recs.length, reason: recs.length + " SPF records published" };
+    var rec = recs[0];
+    var terms = rec.split(/ +/).slice(1).filter(function (t) { return t !== ""; });
+    var first = null, redirect = 0, exp = 0;
+    for (var i = 0; i < terms.length; i++) {
+      var t = terms[i], m = SPF_MECH.exec(t);
+      if (m) {
+        var name = m[2].toLowerCase();
+        if (!spfArgOk(name, m[3])) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
+        if (name === "all" && !first) first = m[1] || "+";
+        continue;
+      }
+      var md = SPF_MOD.exec(t);
+      if (!md) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
+      var mod = md[1].toLowerCase();
+      if (mod === "redirect" || mod === "exp") {
+        if (!/^[^\s]+$/.test(md[2])) return { kind: "malformed", record: rec, reason: "empty " + mod + "=" };
+        if (mod === "redirect" ? ++redirect > 1 : ++exp > 1) return { kind: "malformed", record: rec, reason: "more than one " + mod + "=" };
+      }
+    }
+    if (first) {
+      var kind = { "-": "hardfail", "~": "softfail", "?": "neutral", "+": "pass" }[first];
+      return { kind: kind, record: rec, qualifier: first + "all" };
+    }
+    return { kind: redirect ? "redirect" : "no-all", record: rec };
+  }
+
+  // The published weights, unchanged: an effective "-all" earns 25, an
+  // effective "~all" 18, any other published SPF record 10, none 0.
+  // bucket is the value the Observatory publishes: "-all" | "~all" | "soft" | "none".
+  function spfBucket(p) {
+    if (p.kind === "none") return { bucket: "none", points: 0 };
+    if (p.kind === "hardfail") return { bucket: "-all", points: 25 };
+    if (p.kind === "softfail") return { bucket: "~all", points: 18 };
+    return { bucket: "soft", points: 10 };
+  }
+
   /* ---------- Observatory lite grade (SPF · DMARC · MX) ---------- */
 
   // The live Observatory grade for one domain, from its three DoH answers
   // (null = transport failure). Evidence is checked first with assessEvidence,
   // so a nonexistent domain, a resolver failure or a partial answer yields
   // {state, reason} and no score. Only {state:"complete"} carries a score.
-  // The arithmetic is the published Observatory rubric, character for
-  // character (scripts/observatory-core.js derive(); parity is tested).
+  // The arithmetic is the published Observatory rubric, and SPF is read by the
+  // same parseSpf as scripts/observatory-core.js derive() (parity is tested).
   function liteAssess(root, dmarc, mx) {
     var a = assessEvidence({ root: root, dmarc: dmarc, mx: mx });
     if (a.state !== "complete") return a;
-    var spf = txtRecords(root).filter(function (t) { return /^v=spf1/i.test(t); })[0];
+    var spf = spfBucket(parseSpf(txtRecords(root)));
     var dmarcRec = txtRecords(dmarc).filter(function (t) { return /v=DMARC1/i.test(t); })[0];
     var mxCount = answers(mx, 15).filter(function (r) {
       return String(r.data).replace(/^\d+\s+/, "").replace(/\.$/, "") !== ""; // null MX (RFC 7505) not counted
     }).length;
     var s = 0, p = "none";
-    if (spf) s += spf.indexOf("-all") > -1 ? 25 : (spf.indexOf("~all") > -1 ? 18 : 10);
+    s += spf.points;
     if (dmarcRec) { p = ((dmarcRec.match(/p=([a-z]+)/i) || [])[1] || "none").toLowerCase(); s += p === "reject" ? 25 : (p === "quarantine" ? 20 : 10); }
     if (mxCount) s += 25;
     var score = Math.round((s / 75) * 100);
-    return { state: "complete", score: score, grade: liteGradeOf(score), dmarc: dmarcRec ? p : "none" };
+    return { state: "complete", score: score, grade: liteGradeOf(score), dmarc: dmarcRec ? p : "none", spf: spf.bucket };
   }
   function liteGradeOf(score) {
     if (score >= 95) return "A+";
@@ -242,6 +316,9 @@
     assessEvidence: assessEvidence,
     findDkim: findDkim,
     liteAssess: liteAssess,
+    isSpfRecord: isSpfRecord,
+    parseSpf: parseSpf,
+    spfBucket: spfBucket,
     normalizeDomain: normalizeDomain,
     analyzeMessage: analyzeMessage,
     messageVerdict: messageVerdict

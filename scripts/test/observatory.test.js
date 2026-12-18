@@ -526,7 +526,7 @@ for (const change of ["added", "removed"]) {
   test(`fixture: measurement scenarios survive a domain ${change} to the live cohort`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "obs-cohort-"));
     try {
-      for (const rel of ["scripts/observatory-core.js", "scripts/observe.js",
+      for (const rel of ["tool-core.js", "scripts/observatory-core.js", "scripts/observe.js",
         "scripts/test/observatory.test.js", "scripts/test/fixtures/observatory-legacy-domains.json",
         "observatory/history", "catalog.json"]) {
         const dest = path.join(dir, rel);
