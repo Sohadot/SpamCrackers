@@ -179,8 +179,9 @@
     var out = [], i = 0;
     while (i < t.length) {
       if (t.charAt(i) === "%") {
-        var m = /^%\{[slodiphv]\d*r?[.\-+,\/_=]*\}/i.exec(t.slice(i));
-        if (m) { out.push({ macro: true, text: m[0] }); i += m[0].length; continue; }
+        // transformers: digits (if any) must not be all zeros (RFC 7208 §7.3)
+        var m = /^%\{[slodiphv](\d*)r?[.\-+,\/_=]*\}/i.exec(t.slice(i));
+        if (m && !/^0+$/.test(m[1])) { out.push({ macro: true, text: m[0] }); i += m[0].length; continue; }
         if (/^%[%_\-]/.test(t.slice(i, i + 2))) { out.push({ macro: true, text: t.slice(i, i + 2) }); i += 2; continue; }
         return null;
       }
@@ -231,8 +232,11 @@
   //   "multiple"  more than one SPF record (RFC 7208 §4.5: permerror)
   //   "malformed" a term the grammar does not allow (§4.6: permerror)
   //   "hardfail" | "softfail" | "neutral" | "pass"
-  //               the qualifier of the FIRST "all" mechanism; terms after it
-  //               are never reached, and redirect= is ignored (§5.1, §6.1)
+  //               the qualifier of the FIRST "all" mechanism: the fallback
+  //               result for a sender that no earlier mechanism matched, if
+  //               evaluation reaches it (an earlier include can end it with an
+  //               error). Terms after it are never reached, and redirect= is
+  //               ignored (§5.1, §6.1). Not a guaranteed result for any message.
   //   "redirect"  no "all"; the policy is delegated with redirect= (not followed)
   //   "no-all"    no "all" and no redirect= (default result: neutral)
   // Mechanisms are read as whole terms, so "include:spf-all.example" is not
@@ -245,6 +249,9 @@
     if (!recs.length) return { kind: "none", record: null };
     if (recs.length > 1) return { kind: "multiple", record: recs[0], count: recs.length, reason: recs.length + " SPF records published" };
     var rec = recs[0];
+    // An SPF record is printable ASCII: a control character (CR, LF, tab...)
+    // or a non-ASCII character anywhere makes it a syntax error.
+    if (!/^[\x20-\x7e]*$/.test(rec)) return { kind: "malformed", record: rec, reason: "a character outside printable ASCII" };
     var terms = rec.split(/ +/).slice(1).filter(function (t) { return t !== ""; });
     var first = null, redirect = 0, exp = 0;
     for (var i = 0; i < terms.length; i++) {

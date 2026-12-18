@@ -640,7 +640,43 @@ test("SPF wording: results are SPF results, not receiver actions; the rubric nam
   assert.match(home, /<td class="wt">first all term is -all<\/td>/);
   assert.match(home, /gets an SPF result of fail\. What a receiver then does with it is the receiver's decision\./);
   assert.match(home, /gets an SPF result of softfail/);
-  assert.match(pages[1][1], /the first <code>all<\/code> term sets the SPF result/);
+  assert.match(pages[1][1], /the first <code>all<\/code> term sets the fallback SPF result, if evaluation reaches it/);
+  assert.match(pages[2][1], /not a guaranteed result for any message/);
   assert.match(pages[2][1], /id="spf"><dt>How SPF is read<\/dt>/);
   assert.match(pages[2][1], /Whether the names in the record exist is not checked\./);
+});
+
+// GM CODE-019 residuals: zero transformers, printable ASCII, absolute end.
+const SPF_RESIDUAL = [
+  ["v=spf1 include:%{d0}.example -all", "malformed"],
+  ["v=spf1 include:%{d00r}.example -all", "malformed"],
+  ["v=spf1 exists:%{i0.}.%{d} -all", "malformed"],
+  ["v=spf1 include:%{d}.example -all", "hardfail"],       // omitted transformer
+  ["v=spf1 include:%{d1}.example -all", "hardfail"],
+  ["v=spf1 include:%{d01r}.example -all", "hardfail"],    // value 1
+  ["v=spf1 include:%{d10r.}.example -all", "hardfail"],
+  ["v=spf1 -all\n", "malformed"],
+  ["v=spf1 -all\r", "malformed"],
+  ["v=spf1 -all\r\n", "malformed"],
+  ["v=spf1 a\t-all", "malformed"],
+  ["v=spf1 ip4:192.0.2.1\u0000 -all", "malformed"],
+  ["v=spf1 include:ex\u00e4mple.com -all", "malformed"],
+  ["v=spf1 -all\u00a0", "malformed"],
+  ["v=spf1\n-all", "none"],                               // not "v=spf1" + space or end
+  ["v=spf1 ~all", "softfail"],
+];
+
+test("SPF parser: zero transformers, control and non-ASCII characters are syntax errors", () => {
+  for (const [rec, kind] of SPF_RESIDUAL) assert.equal(T.parseSpf([rec]).kind, kind, JSON.stringify(rec));
+  // the end of a record is its absolute end: a trailing newline is not ignored
+  assert.equal(T.isSpfRecord("v=spf1\n"), false);
+  assert.equal(T.parseSpf(["v=spf1 -all\n"]).reason, "a character outside printable ASCII");
+});
+
+test("SPF parity: residual cases score the same in the weekly derive and the live grades", () => {
+  const mx = OK(MXR("10 mx.a.example."));
+  for (const [rec] of SPF_RESIDUAL) {
+    const live = T.liteAssess(OK(TXT(rec)), NX, mx), pub = published(OK(TXT(rec)), NX, mx);
+    assert.deepEqual([live.score, live.grade, live.spf], [pub.score, pub.grade, pub.spf], JSON.stringify(rec));
+  }
 });
