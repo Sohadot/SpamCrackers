@@ -1,4 +1,10 @@
 name: observatory
+# The run's display title names its publication destination. GitHub renders it
+# once, from this file at the run's commit (main), from the validated choice
+# input; publication-policy reads it back from the Actions API (display_title)
+# and requires it to name exactly the PR's base. Scheduled runs have no input,
+# so they always read "-> main".
+run-name: observatory publish -> ${{ inputs.base || 'main' }}
 
 # Weekly server-side measurement of the Observatory domain set.
 # Produces a dated, machine-readable record (observatory/latest.json), an

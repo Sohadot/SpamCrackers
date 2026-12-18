@@ -29,13 +29,14 @@
 
 const BRANCH_RE = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)-([1-9]\d*)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TITLE_RE = /^observatory publish -> (main|observatory-canary)$/; // observe.yml run-name
 const OBSERVE_WORKFLOW = ".github/workflows/observe.yml";
 
 /**
  * pr:    { headRef, headRepo, baseRepo, baseRef, authorLogin, authorType, createdAt, body }
  * files: [{ filename, status, previous_filename? }]  (compare merge-base...head)
  * read:  { base(path) -> string|null, head(path) -> string|null }
- * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt, run_started_at } | null
+ * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt, run_started_at, display_title } | null
  * opts:  { botLogin, defaultBranch }
  * -> { automated, ok, violations[], date }
  */
@@ -78,6 +79,12 @@ function evaluate(pr, files, read, run, opts = {}) {
       const def = opts.defaultBranch || "main";
       const allowed = run.event === "schedule" ? [def] : [def, "observatory-canary"];
       if (!allowed.includes(pr.baseRef)) v.push(`run ${m[2]} (${run.event}) may not publish into ${pr.baseRef}`);
+      // exact destination: observe.yml's run-name renders the validated base
+      // input into the run's display title; it must name exactly this base
+      const dm = TITLE_RE.exec(String(run.display_title == null ? "" : run.display_title));
+      if (!dm) v.push(`run ${m[2]} has no valid destination title (${JSON.stringify(run.display_title)})`);
+      else if (dm[1] !== pr.baseRef) v.push(`run ${m[2]} was dispatched to publish into ${dm[1]}, but this PR targets ${pr.baseRef}`);
+      else if (run.event === "schedule" && dm[1] !== def) v.push(`scheduled run ${m[2]} names ${dm[1]}, not ${def}`);
       // the App wrote run, attempt, base and date into the PR body; they must agree
       const claim = `Run ${m[2]}, attempt ${m[3]}, base ${pr.baseRef}, measured ${m[1]}.`;
       if (!String(pr.body || "").includes(claim)) v.push(`PR body does not state "${claim}"`);
@@ -179,5 +186,5 @@ function cli() {
   if (!res.ok) process.exit(1);
 }
 
-module.exports = { evaluate, BRANCH_RE, OBSERVE_WORKFLOW };
+module.exports = { evaluate, BRANCH_RE, TITLE_RE, OBSERVE_WORKFLOW };
 if (require.main === module) cli();

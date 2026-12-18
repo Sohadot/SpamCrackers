@@ -54,7 +54,7 @@ function scenario(over = {}) {
     authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", createdAt: "2026-11-09T07:00:00Z",
     body: `Automated Observatory publication from x.\n\nRun 4242, attempt 1, base main, measured ${D}.\n`, ...(over.pr || {}) };
   const run = over.run === null ? null : { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main",
-    run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z", ...(over.run || {}) };
+    run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z", display_title: "observatory publish -> main", ...(over.run || {}) };
   return evaluate(pr, files, { base: (p) => base[p] ?? null, head: (p) => head[p] ?? null }, run,
     { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", ...(over.opts || {}), ...(over.enumeration ? { enumeration: over.enumeration } : {}) });
 }
@@ -71,7 +71,8 @@ test("policy: genuine automated measurement PR passes", () => {
 });
 
 test("policy: a dispatched canary publication into observatory-canary passes", () => {
-  const r = scenario({ run: { event: "workflow_dispatch" }, pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } });
+  const r = scenario({ run: { event: "workflow_dispatch", display_title: "observatory publish -> observatory-canary" },
+    pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } });
   assert.deepEqual(r.violations, []); assert.equal(r.ok, true);
 });
 
@@ -127,8 +128,20 @@ const rejects = [
   ["was opened before the cited attempt started", { pr: { createdAt: "2026-11-09T06:00:00Z" } }, /opened before attempt 1 of run 4242 started/],
   ["cannot be time-bound to the attempt", { run: { run_started_at: undefined } }, /cannot bind the PR to attempt 1 of run 4242/],
   ["comes from a scheduled run but targets the canary", { pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } }, /run 4242 \(schedule\) may not publish into observatory-canary/],
-  ["comes from a dispatch but targets another branch", { run: { event: "workflow_dispatch" }, pr: { baseRef: "release", body: `Run 4242, attempt 1, base release, measured ${D}.` } }, /may not publish into release/],
+  ["comes from a dispatch but targets another branch", { run: { event: "workflow_dispatch", display_title: "observatory publish -> release" }, pr: { baseRef: "release", body: `Run 4242, attempt 1, base release, measured ${D}.` } }, /may not publish into release/],
   ["states a different run, attempt or base in its body", { pr: { body: `Run 4242, attempt 2, base main, measured ${D}.` } }, /PR body does not state "Run 4242, attempt 1, base main, measured 2026-11-09\."/],
+  ["was dispatched to the canary but targets main (canary-to-main)", { run: { event: "workflow_dispatch", display_title: "observatory publish -> observatory-canary" } },
+    /run 4242 was dispatched to publish into observatory-canary, but this PR targets main/],
+  ["was dispatched to main but targets the canary (reverse)", { run: { event: "workflow_dispatch", display_title: "observatory publish -> main" },
+    pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } }, /dispatched to publish into main, but this PR targets observatory-canary/],
+  ["cites a run with no destination title", { run: { display_title: undefined } }, /has no valid destination title \(undefined\)/],
+  ["cites a run with the pre-run-name title", { run: { display_title: "observatory" } }, /has no valid destination title \("observatory"\)/],
+  ["cites a run whose title is padded or forged", { run: { display_title: "observatory publish -> main " } }, /no valid destination title/],
+  ["cites a run whose title names an unknown destination", { run: { display_title: "observatory publish -> release" } }, /no valid destination title/],
+  ["cites a run whose title smuggles a second destination", { run: { display_title: "observatory publish -> main\nobservatory publish -> observatory-canary" } }, /no valid destination title/],
+  ["is a scheduled run whose title names the canary", { run: { display_title: "observatory publish -> observatory-canary" },
+    pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } }, /\(schedule\) may not publish into observatory-canary/],
+  ["cites attempt 1 while the run is on a later attempt with the same title (stale attempt)", { run: { run_attempt: 3 } }, /cites attempt 1 of run 4242, but the run is on attempt 3/],
   ["has an unreadable base latest.json", { base: { "observatory/latest.json": null } }, /base observatory\/latest\.json is missing or unreadable/],
   ["has a base latest.json without a valid date", { base: { "observatory/latest.json": JSON.stringify({ measuredDate: "soon" }) } }, /base observatory\/latest\.json is missing or unreadable/],
   ["is Bot-authored on a non-observatory branch with code changes", { pr: { headRef: "feature/x" },
@@ -502,7 +515,7 @@ const genuineFixture = (files, extraHead = {}) => ({
     hs: { "observatory/latest.json": JSON.stringify({ measuredDate: D }), [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: D }),
       [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: D }), "catalog.json": headCatalog(), ...extraHead },
   },
-  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z" },
+  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z", display_title: "observatory publish -> main" },
 });
 const statusPost = (calls) => calls.find((c) => c.includes("-X"));
 const field = (call, k) => (call.find((x) => x.startsWith(k + "=")) || "").slice(k.length + 1);
@@ -881,4 +894,17 @@ test("retry: a publisher branch name always satisfies the policy's branch patter
     assert.ok(m); assert.deepEqual([m[1], m[2], m[3]], [D, id, at]);
   }
   assert.equal(BRANCH_RE.exec(`observatory/${D}-4242`), null, "attempt is required");
+});
+
+test("run-name: observe.yml renders exactly the destination title the policy accepts", () => {
+  const { TITLE_RE } = require("../publication-policy.js");
+  const y = fs.readFileSync(path.join(ROOT, ".github/workflows/observe.yml"), "utf8");
+  const m = y.match(/^run-name: (.*)$/m);
+  assert.ok(m, "observe.yml has a top-level run-name");
+  assert.equal(m[1], "observatory publish -> ${{ inputs.base || 'main' }}");
+  // the only values the expression can render: the two choice options, or main for a schedule (no input)
+  const opts = y.match(/options: \[(.*)\]/)[1].split(",").map((x) => x.trim());
+  assert.deepEqual(opts, ["main", "observatory-canary"]);
+  for (const b of [...opts, ""]) assert.ok(TITLE_RE.test(`observatory publish -> ${b || "main"}`), b);
+  assert.match(y, /base:\n\s+description: .*\n\s+required: true\n\s+default: main\n\s+type: choice/);
 });
