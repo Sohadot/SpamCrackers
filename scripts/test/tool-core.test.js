@@ -758,26 +758,46 @@ test("DNS lookup: browser and weekly measurement share the time limit and the re
 });
 
 test("deep link: the delayed run only happens if the visitor did nothing in the meantime", () => {
-  const s = { seq: 3, value: "a.example", mode: "domain" };
-  assert.equal(T.deepLinkMayRun(s, { seq: 3, value: "a.example", mode: "domain" }), true);
-  assert.equal(T.deepLinkMayRun(s, { seq: 4, value: "a.example", mode: "domain" }), false);   // another check started
-  assert.equal(T.deepLinkMayRun(s, { seq: 3, value: "b.example", mode: "domain" }), false);   // field edited
-  assert.equal(T.deepLinkMayRun(s, { seq: 3, value: "a.example", mode: "message" }), false);  // tab switched
-  assert.equal(T.deepLinkMayRun(null, { seq: 3, value: "a.example", mode: "domain" }), false);
+  const s = { seq: 3, rev: 0, value: "a.example", mode: "domain" };
+  const now = (o) => ({ seq: 3, rev: 0, value: "a.example", mode: "domain", ...o });
+  assert.equal(T.deepLinkMayRun(s, now({})), true);                          // untouched link runs
+  assert.equal(T.deepLinkMayRun(s, now({ seq: 4 })), false);                 // another check started
+  assert.equal(T.deepLinkMayRun(s, now({ value: "b.example", rev: 1 })), false); // field edited
+  assert.equal(T.deepLinkMayRun(s, now({ rev: 2 })), false);                 // edited, then restored
+  assert.equal(T.deepLinkMayRun(s, now({ mode: "message", rev: 1 })), false);   // tab switched
+  assert.equal(T.deepLinkMayRun(s, now({ rev: 2 })), false);                 // tab round trip
+  assert.equal(T.deepLinkMayRun(s, now({ value: "b.example" })), false);     // backstop: value
+  assert.equal(T.deepLinkMayRun(s, now({ mode: "message" })), false);        // backstop: tab
+  assert.equal(T.deepLinkMayRun(s, now({ rev: undefined })), false);         // no revision, no run
+  assert.equal(T.deepLinkMayRun(null, now({})), false);
 });
 
 test("homepage: the deep link checks the visitor's intent before it scrolls or runs", () => {
   const home = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
-  const i = home.indexOf("var scheduled={seq:runSeq, value:domainInput.value, mode:currentMode};");
+  const i = home.indexOf("var scheduled={seq:runSeq, rev:intentRev, value:domainInput.value, mode:currentMode};");
   assert.ok(i > -1);
   const body = home.slice(i, home.indexOf("}, 500);", i));
-  const guard = body.indexOf("if(!SCTool.deepLinkMayRun(scheduled, {seq:runSeq, value:domainInput.value, mode:currentMode})) return;");
+  const guard = body.indexOf("if(!SCTool.deepLinkMayRun(scheduled, {seq:runSeq, rev:intentRev, value:domainInput.value, mode:currentMode})) return;");
   assert.ok(guard > -1 && guard < body.indexOf("scrollIntoView") && guard < body.indexOf("runDomain();"));
   assert.match(home, /function switchTab\(mode\)\{\n    currentMode=mode;/);
+  // the visitor's own actions bump the revision; programmatic switchTab does not
+  assert.match(home, /domainInput\.addEventListener\("input", function\(\)\{ intentRev\+\+; \}\);/);
+  assert.match(home, /tab\.addEventListener\("click", function\(\)\{ if\(tab\.dataset\.mode!==currentMode\) intentRev\+\+; switchTab\(tab\.dataset\.mode\); \}\);/);
+  const sw = home.slice(home.indexOf("function switchTab(mode){"), home.indexOf("}", home.indexOf("function switchTab(mode){") + 60));
+  assert.doesNotMatch(sw, /intentRev/);
 });
 
 test("Methodology states the lookup time limit and the deep-link rule", () => {
   const m = fs.readFileSync(path.join(__dirname, "../../methodology/index.html"), "utf8");
-  assert.match(m, /id="timeout"><dt>Time limit<\/dt><dd>Each lookup must answer within 8 seconds/);
+  assert.match(m, /id="timeout"><dt>Time limit<\/dt><dd>Each individual lookup attempt must answer within 8 seconds/);
+  assert.match(m, /This is not a limit on a whole scan, and the weekly measurement may retry an attempt \(up to 3 tries\)/);
+  assert.match(m, /if one selector returns a key, a failed lookup on another selector does not matter/);
+  assert.match(m, /even if you then undid the edit\) or switched tab \(even if you switched back\)/);
+  // and the code does what the text says about DKIM
+  const okRoot = OK(TXT("v=spf1 -all")), dm = OK(TXT("v=DMARC1; p=reject")), mx = OK(MXR("10 mx.a.example."));
+  const key = OK(TXT("v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA"));
+  assert.equal(T.assessEvidence({ root: okRoot, dmarc: dm, mx, dkim: [key, null] }).state, "complete");
+  assert.equal(T.assessEvidence({ root: okRoot, dmarc: dm, mx, dkim: [NX, null] }).state, "incomplete");
+  assert.equal(T.assessEvidence({ root: okRoot, dmarc: dm, mx: null, dkim: [key] }).state, "incomplete");
   assert.equal(T.DNS_TIMEOUT_MS / 1000, 8);
 });

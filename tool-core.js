@@ -178,10 +178,13 @@
 
   // A deep link (?scan= or #scan=) schedules a check a moment after load.
   // It may only run if the visitor has done nothing since: no other check
-  // started (run sequence unchanged), the domain field still holds the linked
-  // domain, and the domain tab is still the one shown.
+  // started (run sequence unchanged), no edit to the domain field and no tab
+  // change by the visitor (intent revision unchanged; an edit that is undone
+  // or a tab round-trip still counts), and, as a backstop, the field still
+  // holds the linked domain and the domain tab is shown.
   function deepLinkMayRun(scheduled, now) {
     return !!scheduled && !!now && now.seq === scheduled.seq &&
+      typeof now.rev === "number" && now.rev === scheduled.rev &&
       now.value === scheduled.value && now.mode === "domain";
   }
 

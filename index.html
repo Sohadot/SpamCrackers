@@ -1032,7 +1032,10 @@
     panels.domain.hidden = mode!=="domain";
     panels.message.hidden = mode!=="message";
   }
-  tabs.forEach(function(tab){ tab.addEventListener("click", function(){ switchTab(tab.dataset.mode); }); });
+  // intentRev counts the visitor's own actions (a tab change they make, any
+  // edit to the domain field); programmatic setup does not change it.
+  var intentRev=0;
+  tabs.forEach(function(tab){ tab.addEventListener("click", function(){ if(tab.dataset.mode!==currentMode) intentRev++; switchTab(tab.dataset.mode); }); });
 
   /* ---------- DOMAIN CHECKER (live DNS over DoH) ---------- */
   var domainInput = document.getElementById("domain");
@@ -1246,6 +1249,7 @@
     crackAnimation(d, function(my){ doDomainChecks(d, my); });
   }
 
+  domainInput.addEventListener("input", function(){ intentRev++; });
   document.getElementById("rundomain").addEventListener("click", runDomain);
   domainInput.addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.preventDefault(); runDomain(); } });
   document.querySelectorAll(".chip[data-domain]").forEach(function(ch){
@@ -1353,9 +1357,9 @@
       var lab=document.getElementById("lab");
       // The delayed run never overrides the visitor: if they started another
       // check, edited the field or switched tab meanwhile, it does nothing.
-      var scheduled={seq:runSeq, value:domainInput.value, mode:currentMode};
+      var scheduled={seq:runSeq, rev:intentRev, value:domainInput.value, mode:currentMode};
       setTimeout(function(){
-        if(!SCTool.deepLinkMayRun(scheduled, {seq:runSeq, value:domainInput.value, mode:currentMode})) return;
+        if(!SCTool.deepLinkMayRun(scheduled, {seq:runSeq, rev:intentRev, value:domainInput.value, mode:currentMode})) return;
         if(lab) lab.scrollIntoView({behavior:reduce?"auto":"smooth"});
         runDomain();
       }, 500);
