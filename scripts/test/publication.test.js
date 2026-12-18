@@ -50,9 +50,9 @@ function scenario(over = {}) {
     { filename: `observatory/evidence/${D}.json`, status: "added" },
     { filename: "catalog.json", status: "modified" },
   ];
-  const pr = { headRef: `observatory/${D}-4242`, headRepo: REPO, baseRepo: REPO,
+  const pr = { headRef: `observatory/${D}-4242-1`, headRepo: REPO, baseRepo: REPO,
     authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", ...(over.pr || {}) };
-  const run = over.run === null ? null : { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", ...(over.run || {}) };
+  const run = over.run === null ? null : { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1, ...(over.run || {}) };
   return evaluate(pr, files, { base: (p) => base[p] ?? null, head: (p) => head[p] ?? null }, run,
     { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", ...(over.enumeration ? { enumeration: over.enumeration } : {}) });
 }
@@ -110,6 +110,10 @@ const rejects = [
   ["cites a run triggered by a PR", { run: { event: "pull_request" } }, /triggered by pull_request/],
   ["cites a run that already completed", { run: { status: "completed" } }, /already completed/],
   ["cites a run on another branch", { run: { head_branch: "evil" } }, /ran on evil/],
+  ["uses the pre-attempt branch name without a run attempt", { pr: { headRef: `observatory/${D}-4242` } }, /is not observatory\/<YYYY-MM-DD>-<run id>-<run attempt>/],
+  ["cites attempt 0", { pr: { headRef: `observatory/${D}-4242-0` } }, /<run attempt>/],
+  ["cites an earlier attempt than the run is on (stale replay)", { run: { run_attempt: 2 } }, /cites attempt 1 of run 4242, but the run is on attempt 2/],
+  ["cites a later attempt than the run is on", { pr: { headRef: `observatory/${D}-4242-3` }, run: { run_attempt: 2 } }, /cites attempt 3/],
   ["is Bot-authored on a non-observatory branch with code changes", { pr: { headRef: "feature/x" },
     files: [{ filename: "scripts/verify.js", status: "modified" }] }, /is not observatory\//],
   ["is human-authored but uses the reserved observatory/ namespace", { pr: { authorLogin: "someone", authorType: "User" },
@@ -251,6 +255,8 @@ function fakeWorld(o = {}) {
     w.calls.push(`${method} ${p.replace(`repos/${REPO}/`, "")}`);
     const head = () => w.heads[w.heads.length - 1];
     if (method === "POST" && /\/pulls$/.test(p)) { w.pr = f; return JSON.stringify({ number: 7 }); }
+    if (method === "GET" && /\/pulls\?state=all/.test(p)) return JSON.stringify(o.priorPulls || []);
+    if (method === "GET" && /\/git\/matching-refs\/heads\//.test(p)) return JSON.stringify(o.refs || []);
     let m;
     if ((m = p.match(/commits\/([^/]+)\/check-runs/))) {
       w.checkReads[m[1]] = (w.checkReads[m[1]] || 0) + 1;
@@ -288,6 +294,7 @@ function fakeWorld(o = {}) {
       w.gitCalls.push(args.join(" "));
       if (args[0] === "status") return o.noChange ? "" : " M observatory/latest.json\n";
       if (args[0] === "rev-parse") return "h1\n";
+      if (args[0] === "push" && o.pushFails) throw new Error("! [rejected] HEAD -> x (fetch first)\nerror: failed to push some refs");
       return "";
     },
     fetchBytes: async () => w.live(liveN++),
@@ -298,7 +305,7 @@ function fakeWorld(o = {}) {
   };
   return w;
 }
-const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "4242", DEFAULT_BRANCH: "main", RUN_URL: "https://example.invalid/run" };
+const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "1", DEFAULT_BRANCH: "main", RUN_URL: "https://example.invalid/run" };
 const LIM = { interval: 1000, checksTimeout: 60000, readyTimeout: 20000, pagesTimeout: 30000, liveTimeout: 30000 };
 
 test("publish: happy path -> PR, both checks, merge pinned to the verified head, deployed bytes match", async () => {
@@ -307,7 +314,7 @@ test("publish: happy path -> PR, both checks, merge pinned to the verified head,
   assert.equal(r.published, true); assert.equal(r.mergeSha, "m1");
   assert.equal(r.sha256, crypto.createHash("sha256").update(LATEST).digest("hex"));
   assert.deepEqual(w.merged, { sha: "h1", merge_method: "squash", commit_title: `Observatory: weekly measurement ${D} (#7)` });
-  assert.deepEqual({ head: w.pr.head, base: w.pr.base }, { head: `observatory/${D}-4242`, base: "main" });
+  assert.deepEqual({ head: w.pr.head, base: w.pr.base }, { head: `observatory/${D}-4242-1`, base: "main" });
   assert.ok(w.calls.indexOf("PUT pulls/7/merge") > w.calls.indexOf("GET commits/h1/statuses?per_page=100"), "merge only after checks");
   assert.equal(w.closed, false);
 });
@@ -316,7 +323,7 @@ test("publish: only ever pushes the observatory/ branch, never the base branch",
   const w = fakeWorld();
   await publish(ENV, w.deps, LIM);
   const pushes = w.gitCalls.filter((c) => c.startsWith("push"));
-  assert.deepEqual(pushes, [`push origin HEAD:refs/heads/observatory/${D}-4242`]);
+  assert.deepEqual(pushes, [`push origin HEAD:refs/heads/observatory/${D}-4242-1`]);
 });
 
 test("publish: no change -> no branch, no PR, no merge", async () => {
@@ -452,7 +459,7 @@ else { process.stderr.write("forbidden call " + p); process.exit(2); }
   return { status: r.status, out: r.stdout + r.stderr, calls };
 }
 const genuineFixture = (files, extraHead = {}) => ({
-  pull: { head: { sha: "hs", ref: `observatory/${D}-4242`, repo: { full_name: REPO } }, base: { sha: "bs", repo: { full_name: REPO, default_branch: "main" } },
+  pull: { head: { sha: "hs", ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } }, base: { sha: "bs", repo: { full_name: REPO, default_branch: "main" } },
     user: { login: "spamcrackers-observatory[bot]", type: "Bot" }, changed_files: files.length },
   files,
   contents: {
@@ -460,7 +467,7 @@ const genuineFixture = (files, extraHead = {}) => ({
     hs: { "observatory/latest.json": JSON.stringify({ measuredDate: D }), [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: D }),
       [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: D }), "catalog.json": headCatalog(), ...extraHead },
   },
-  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main" },
+  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1 },
 });
 const statusPost = (calls) => calls.find((c) => c.includes("-X"));
 const field = (call, k) => (call.find((x) => x.startsWith(k + "=")) || "").slice(k.length + 1);
@@ -657,4 +664,85 @@ test("platform: the App token is down-scoped to exactly the permissions the publ
   const perms = [...y.matchAll(/^\s+permission-([a-z-]+): (\w+)$/gm)].map((m) => `${m[1]}:${m[2]}`).sort();
   assert.deepEqual(perms, ["checks:read", "contents:write", "pages:read", "pull-requests:write", "statuses:read"]);
   assert.match(y, /client-id: \$\{\{ vars\.OBSERVATORY_APP_CLIENT_ID \}\}/);
+});
+
+// =========================================================================
+// retry safety (Issue #44 canary, GM-20261218-SC-44-CANARY-007)
+// =========================================================================
+const pull = (n, ref, over = {}) => ({ number: n, state: "closed", merged_at: null, merge_commit_sha: null, head: { ref }, ...over });
+const noWrites = (w) => {
+  assert.ok(!w.gitCalls.some((c) => /^(push|commit|checkout)/.test(c)), "no branch, commit or push");
+  assert.ok(!w.calls.some((c) => /^(POST|PUT|PATCH|DELETE) /.test(c)), "no PR created, updated, merged or closed: " + w.calls.join(", "));
+};
+
+test("retry: a rerun (attempt 2) after attempt 1 failed before merging publishes on its own attempt branch", async () => {
+  const w = fakeWorld({ priorPulls: [pull(5, `observatory/${D}-4242-1`, { state: "closed" })],
+    refs: [{ ref: `refs/heads/observatory/${D}-4242-1`, object: { sha: "old" } }] });
+  const r = await publish({ ...ENV, GITHUB_RUN_ATTEMPT: "2" }, w.deps, LIM);
+  assert.equal(r.published, true);
+  assert.equal(w.pr.head, `observatory/${D}-4242-2`);
+  assert.deepEqual(w.gitCalls.filter((c) => c.startsWith("push")), [`push origin HEAD:refs/heads/observatory/${D}-4242-2`]);
+  assert.match(w.pr.body, /Run 4242, attempt 2, measured 2026-11-09\./);
+});
+
+test("retry: replaying a run whose earlier attempt already merged -> 'already published', nothing written", async () => {
+  for (const ref of [`observatory/${D}-4242-1`, `observatory/${D}-4242`]) { // new naming and the pre-attempt naming (as PR #59)
+    const w = fakeWorld({ priorPulls: [pull(59, ref, { merged_at: "2026-12-18T19:29:32Z", merge_commit_sha: "bfd1176" })] });
+    await assert.rejects(publish({ ...ENV, GITHUB_RUN_ATTEMPT: "2" }, w.deps, LIM),
+      /NOT published \(already published\): run 4242 was already published to main by PR #59 .*merge bfd1176.*attempt 2's fresh measurement was discarded/);
+    noWrites(w);
+  }
+});
+
+test("retry: the attempt's branch name already exists -> fail closed, no push, no PR", async () => {
+  const w = fakeWorld({ refs: [{ ref: `refs/heads/observatory/${D}-4242-1`, object: { sha: "abc" } }] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /NOT published: branch observatory\/2026-11-09-4242-1 already exists \(at abc\); not overwriting it/);
+  noWrites(w);
+});
+
+test("retry: a branch that only shares a prefix is not a collision", async () => {
+  const w = fakeWorld({ refs: [{ ref: `refs/heads/observatory/${D}-4242-12`, object: { sha: "x" } }],
+    priorPulls: [pull(9, `observatory/${D}-42421-1`, { merged_at: "t", merge_commit_sha: "z" })] }); // another run whose id starts with 4242
+  const r = await publish(ENV, w.deps, LIM);
+  assert.equal(r.published, true);
+});
+
+test("retry: another attempt's PR still open (concurrent or abandoned) -> fail closed, that PR untouched", async () => {
+  const w = fakeWorld({ priorPulls: [pull(8, `observatory/${D}-4242-1`, { state: "open" })] });
+  await assert.rejects(publish({ ...ENV, GITHUB_RUN_ATTEMPT: "2" }, w.deps, LIM), /NOT published: PR #8 .* is still open; left untouched/);
+  noWrites(w);
+});
+
+test("retry: push rejected (e.g. fetch first) -> no force, no PR, nonzero", async () => {
+  const w = fakeWorld({ pushFails: true });
+  await assert.rejects(publish(ENV, w.deps, LIM), /NOT published: push of observatory\/2026-11-09-4242-1 was rejected \(! \[rejected\] HEAD -> x \(fetch first\)\); no PR opened, nothing overwritten/);
+  assert.ok(!w.gitCalls.some((c) => /--force|\+HEAD|-f\b/.test(c)), "never forced");
+  assert.ok(!w.calls.some((c) => /^POST .*pulls$/.test(c)), "no PR opened");
+});
+
+test("retry: missing or malformed run identity -> fail closed before any write", async () => {
+  for (const bad of [{ GITHUB_RUN_ATTEMPT: undefined }, { GITHUB_RUN_ATTEMPT: "0" }, { GITHUB_RUN_ATTEMPT: "2a" }, { GITHUB_RUN_ID: "" }]) {
+    const w = fakeWorld();
+    await assert.rejects(publish({ ...ENV, ...bad }, w.deps, LIM), /GITHUB_RUN_ID \/ GITHUB_RUN_ATTEMPT missing or malformed/);
+    noWrites(w); assert.deepEqual(w.calls, []);
+  }
+});
+
+test("retry: reconciliation is read-only and happens before the branch is created", async () => {
+  const w = fakeWorld();
+  await publish(ENV, w.deps, LIM);
+  const firstWrite = w.calls.findIndex((c) => /^(POST|PUT|PATCH) /.test(c));
+  assert.ok(w.calls.slice(0, 2).every((c) => c.startsWith("GET ")), w.calls.slice(0, 3).join(", "));
+  assert.ok(w.calls.findIndex((c) => /pulls\?state=all/.test(c)) < firstWrite);
+  assert.ok(w.calls.findIndex((c) => /git\/matching-refs/.test(c)) < firstWrite);
+  assert.ok(w.gitCalls.findIndex((c) => c.startsWith("checkout")) >= 0);
+});
+
+test("retry: a publisher branch name always satisfies the policy's branch pattern", () => {
+  const { BRANCH_RE } = require("../publication-policy.js");
+  for (const [id, at] of [["4242", "1"], ["50362888326", "2"], ["1", "17"]]) {
+    const m = BRANCH_RE.exec(`observatory/${D}-${id}-${at}`);
+    assert.ok(m); assert.deepEqual([m[1], m[2], m[3]], [D, id, at]);
+  }
+  assert.equal(BRANCH_RE.exec(`observatory/${D}-4242`), null, "attempt is required");
 });

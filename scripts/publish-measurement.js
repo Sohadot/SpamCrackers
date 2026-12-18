@@ -6,7 +6,14 @@
  * passed, with a GitHub App installation token (GH_TOKEN). It never pushes to
  * the base branch. Instead it:
  *
- *  1. commits the measurement to observatory/<date>-<run id> and opens a PR;
+ *  0. reconciles first: if a PR from any attempt of this workflow run is
+ *     already merged into the base, it stops ("already published": a rerun
+ *     never publishes a second record for the same run); if one is still
+ *     open, or the branch name it would use already exists, it stops without
+ *     touching anything (fail closed; no force push, no branch deletion);
+ *  1. commits the measurement to observatory/<date>-<run id>-<run attempt>
+ *     (unique per attempt, so a rerun never collides with an earlier
+ *     attempt's branch) and opens a PR that records the run, attempt and date;
  *  2. waits until, on that exact head SHA, every "verify" check run succeeded
  *     and the trusted "publication-policy" status is success (if the branch is
  *     behind, it updates it once per attempt, max 3, and waits again);
@@ -45,17 +52,35 @@ async function publish(env, deps, limits = {}) {
     return { published: false, reason: "no-change" };
   }
   const D = JSON.parse(readFile("observatory/latest.json")).measuredDate;
-  const branch = `observatory/${D}-${env.GITHUB_RUN_ID}`;
+  const runId = String(env.GITHUB_RUN_ID || ""), attempt = String(env.GITHUB_RUN_ATTEMPT || "");
+  if (!/^\d+$/.test(runId) || !/^[1-9]\d*$/.test(attempt))
+    throw new PublishError(`NOT published: GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT missing or malformed (${JSON.stringify(runId)}, ${JSON.stringify(attempt)})`);
+  const branch = `observatory/${D}-${runId}-${attempt}`;
   const title = `Observatory: weekly measurement ${D}`;
+
+  // Reconcile with earlier attempts of this same run before creating anything.
+  // Branches of this run: observatory/<any date>-<run id>(-<attempt>)? (the
+  // un-suffixed form is the pre-attempt naming, still recognised here).
+  const ofThisRun = new RegExp(`^observatory/\\d{4}-\\d{2}-\\d{2}-${runId}(?:-\\d+)?$`);
+  const prior = json([`repos/${R}/pulls?state=all&base=${encodeURIComponent(base)}&sort=created&direction=desc&per_page=100`])
+    .filter((p) => p.head && ofThisRun.test(p.head.ref));
+  const done = prior.find((p) => p.merged_at);
+  if (done) throw new PublishError(`NOT published (already published): run ${runId} was already published to ${base} by PR #${done.number} (${done.head.ref}, merge ${done.merge_commit_sha}); attempt ${attempt}'s fresh measurement was discarded. Dispatch a new run to publish a new measurement.`);
+  const open = prior.find((p) => p.state === "open");
+  if (open) throw new PublishError(`NOT published: PR #${open.number} (${open.head.ref}) from another attempt of run ${runId} is still open; left untouched. Resolve it before retrying.`);
+  for (const p of prior) log(`Earlier attempt of run ${runId}: PR #${p.number} (${p.head.ref}) closed without merging; kept as evidence.`);
+  const existing = json([`repos/${R}/git/matching-refs/heads/${branch}`]).filter((r) => r.ref === `refs/heads/${branch}`);
+  if (existing.length) throw new PublishError(`NOT published: branch ${branch} already exists (at ${existing[0].object && existing[0].object.sha}); not overwriting it.`);
 
   git(["checkout", "-b", branch]);
   git(["add", "--", ...PATHS]);
   git(["-c", `user.name=${env.BOT_NAME || "spamcrackers-observatory[bot]"}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`,
     "commit", "-m", title]);
-  git(["push", "origin", `HEAD:refs/heads/${branch}`]);
+  try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
+  catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${e.message.split("\n")[0]}); no PR opened, nothing overwritten.`); }
   let head = git(["rev-parse", "HEAD"]).trim();
   const pr = json(["-X", "POST", `repos/${R}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${base}`,
-    "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
+    "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nRun ${runId}, attempt ${attempt}, measured ${D}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
   log(`Opened PR #${pr} (${branch} -> ${base}) at ${head}`);
 
   // A result only counts if GitHub Actions produced it for this exact SHA. A

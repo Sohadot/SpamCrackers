@@ -27,7 +27,7 @@
  */
 "use strict";
 
-const BRANCH_RE = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)$/;
+const BRANCH_RE = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)-([1-9]\d*)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const OBSERVE_WORKFLOW = ".github/workflows/observe.yml";
 
@@ -35,7 +35,7 @@ const OBSERVE_WORKFLOW = ".github/workflows/observe.yml";
  * pr:    { headRef, headRepo, baseRepo, authorLogin, authorType }
  * files: [{ filename, status, previous_filename? }]  (compare merge-base...head)
  * read:  { base(path) -> string|null, head(path) -> string|null }
- * run:   workflow run cited by the branch name: { path, event, status, head_branch } | null
+ * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt } | null
  * opts:  { botLogin, defaultBranch }
  * -> { automated, ok, violations[], date }
  */
@@ -51,7 +51,7 @@ function evaluate(pr, files, read, run, opts = {}) {
 
   if (pr.headRepo !== pr.baseRepo) v.push(`automated publication must come from ${pr.baseRepo}, not ${pr.headRepo}`);
   const m = BRANCH_RE.exec(pr.headRef || "");
-  if (!m) v.push(`branch "${pr.headRef}" is not observatory/<YYYY-MM-DD>-<run id>`);
+  if (!m) v.push(`branch "${pr.headRef}" is not observatory/<YYYY-MM-DD>-<run id>-<run attempt>`);
   const D = m ? m[1] : null;
 
   // provenance: the branch must cite a live run of the measurement workflow
@@ -62,6 +62,7 @@ function evaluate(pr, files, read, run, opts = {}) {
       if (!["schedule", "workflow_dispatch"].includes(run.event)) v.push(`run ${m[2]} was triggered by ${run.event}`);
       if (run.status === "completed") v.push(`run ${m[2]} has already completed`);
       if (run.head_branch !== (opts.defaultBranch || "main")) v.push(`run ${m[2]} ran on ${run.head_branch}, not ${opts.defaultBranch || "main"}`);
+      if (String(run.run_attempt) !== m[3]) v.push(`branch cites attempt ${m[3]} of run ${m[2]}, but the run is on attempt ${run.run_attempt}`);
     }
   }
 
