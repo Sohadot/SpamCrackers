@@ -3,12 +3,22 @@
  * Social preview cards (SC-08): renders the 15 cards in scripts/og/cards.json
  * to PNG at exactly 1200x630 with a headless browser.
  *
- *   node scripts/og/generate.js            # write every card
- *   node scripts/og/generate.js --check    # render to a temp dir, write nothing
+ *   node scripts/og/generate.js            # render all, validate all, then replace
+ *   node scripts/og/generate.js --check    # render all and compare bytes; write nothing
  *
  * Needs Playwright with Chromium and the DejaVu Sans / DejaVu Sans Mono fonts
  * (fonts-dejavu on Debian/Ubuntu). The PNGs are committed; this script is not
- * run in CI. Every card is laid out inside a safe area (64 px from the left and
+ * run in CI. The exact renderer (Playwright and Chromium versions) and font
+ * files (version and SHA-256) used for the committed PNGs are recorded in
+ * scripts/og/renderer.json. --check compares bytes only in that same
+ * environment: with any other renderer or font it exits 2 without comparing,
+ * because PNG bytes are only reproducible with the same renderer and fonts.
+ *
+ * Exit codes: 0 ok; 1 a layout problem, a render error or (with --check) a
+ * PNG that differs from the committed one; 2 (--check) different renderer.
+ * Every card is rendered and validated in a temporary directory first; the
+ * committed PNGs are replaced only when all 15 are valid, and the temporary
+ * directory and the browser are cleaned up on every path. Every card is laid out inside a safe area (64 px from the left and
  * right edges, 60 px from the top and bottom), which also keeps all text inside
  * the 2:1 centre crop X uses for large cards (1200x600) and the 1.91:1 crop
  * other platforms use. The script measures every text box and fails if any
@@ -76,35 +86,106 @@ function html(card) {
   </div></div></body></html>`;
 }
 
-async function main() {
-  const check = process.argv.includes("--check");
-  const { chromium } = require("playwright");
-  const { cards } = JSON.parse(fs.readFileSync(path.join(__dirname, "cards.json"), "utf8"));
-  const outDir = check ? fs.mkdtempSync(path.join(os.tmpdir(), "og-")) : ROOT;
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
-  const problems = [];
-  for (const card of cards) {
-    await page.setContent(html(card), { waitUntil: "load" });
-    await page.evaluate(() => document.fonts.ready);
-    const boxes = await page.$$eval("[data-box]", (els) => els.map((e) => {
-      const r = e.getBoundingClientRect();
-      return { text: e.textContent.trim().slice(0, 40), l: r.left, r: r.right, t: r.top, b: r.bottom, over: e.scrollWidth > e.clientWidth + 1 };
-    }));
-    for (const b of boxes) {
-      if (b.l < SAFE.left - 0.5 || b.r > SAFE.right + 0.5 || b.t < SAFE.top - 0.5 || b.b > SAFE.bottom + 0.5)
-        problems.push(`${card.file}: "${b.text}" outside the safe area (${Math.round(b.l)},${Math.round(b.t)})-(${Math.round(b.r)},${Math.round(b.b)})`);
-      if (b.over) problems.push(`${card.file}: "${b.text}" overflows its box`);
+const sha256 = (buf) => require("crypto").createHash("sha256").update(buf).digest("hex");
+const sameEnv = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Render, validate and (write mode) replace, or (check mode) compare.
+// renderer: { env(): Promise<object>, render(card): Promise<{png: Buffer, problems: string[]}>, close() }
+// Returns { code, problems, mismatches, env }. Never writes a tracked file
+// unless every card rendered and validated; never writes one in check mode.
+async function run({ mode, root = ROOT, cards, renderer, recorded, tmpBase = os.tmpdir(), log = () => {} }) {
+  const tmp = fs.mkdtempSync(path.join(tmpBase, "og-"));
+  try {
+    const env = await renderer.env();
+    if (mode === "check" && !sameEnv(env, recorded))
+      return { code: 2, env, problems: ["renderer or fonts differ from scripts/og/renderer.json; byte comparison is only meaningful in the recorded environment"], mismatches: [] };
+    const problems = [];
+    for (const card of cards) {
+      const { png, problems: p } = await renderer.render(card);
+      problems.push(...p);
+      const dest = path.join(tmp, card.file);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, png);
+      log("rendered " + card.file);
     }
-    const dest = path.join(outDir, card.file);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    await page.screenshot({ path: dest, clip: { x: 0, y: 0, width: W, height: H } });
-    console.log((check ? "rendered " : "wrote ") + path.relative(outDir, dest));
+    if (problems.length) return { code: 1, env, problems, mismatches: [] };
+    if (mode === "check") {
+      const mismatches = cards.map((c) => c.file).filter((f) => {
+        const committed = path.join(root, f);
+        return !fs.existsSync(committed) || sha256(fs.readFileSync(committed)) !== sha256(fs.readFileSync(path.join(tmp, f)));
+      });
+      return { code: mismatches.length ? 1 : 0, env, problems: [], mismatches };
+    }
+    for (const card of cards) {          // all valid: replace, each via rename
+      const dest = path.join(root, card.file), part = dest + ".part";
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(path.join(tmp, card.file), part);
+      fs.renameSync(part, dest);
+    }
+    fs.writeFileSync(path.join(root, "scripts/og/renderer.json"), JSON.stringify(env, null, 2) + "\n");
+    return { code: 0, env, problems: [], mismatches: [] };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    try { await renderer.close(); } catch (_) {}
   }
-  await browser.close();
-  if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
-  if (check) console.log("check only: output in " + outDir);
+}
+
+function fontRecord(spec) {
+  const { execFileSync } = require("child_process");
+  try {
+    const file = execFileSync("fc-match", ["-f", "%{file}", spec], { encoding: "utf8" }).trim();
+    const version = execFileSync("fc-query", ["-f", "%{fontversion}", file], { encoding: "utf8" }).trim();
+    return { spec, file: path.basename(file), fontversion: version, sha256: sha256(fs.readFileSync(file)) };
+  } catch (e) { return { spec, error: "fontconfig unavailable" }; }
+}
+
+function playwrightRenderer() {
+  let browser = null, page = null;
+  return {
+    async env() {
+      const { chromium } = require("playwright");
+      browser = await chromium.launch();
+      page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+      return {
+        playwright: require("playwright/package.json").version,
+        chromium: browser.version(),
+        viewport: `${W}x${H}@1x`,
+        fonts: ["DejaVu Sans:style=Book", "DejaVu Sans:style=Bold", "DejaVu Sans Mono:style=Book", "DejaVu Sans Mono:style=Bold"].map(fontRecord),
+      };
+    },
+    async render(card) {
+      await page.setContent(html(card), { waitUntil: "load" });
+      await page.evaluate(() => document.fonts.ready);
+      const boxes = await page.$$eval("[data-box]", (els) => els.map((e) => {
+        const r = e.getBoundingClientRect();
+        return { text: e.textContent.trim().slice(0, 40), l: r.left, r: r.right, t: r.top, b: r.bottom, over: e.scrollWidth > e.clientWidth + 1 };
+      }));
+      const problems = [];
+      for (const b of boxes) {
+        if (b.l < SAFE.left - 0.5 || b.r > SAFE.right + 0.5 || b.t < SAFE.top - 0.5 || b.b > SAFE.bottom + 0.5)
+          problems.push(`${card.file}: "${b.text}" outside the safe area (${Math.round(b.l)},${Math.round(b.t)})-(${Math.round(b.r)},${Math.round(b.b)})`);
+        if (b.over) problems.push(`${card.file}: "${b.text}" overflows its box`);
+      }
+      const png = await page.screenshot({ clip: { x: 0, y: 0, width: W, height: H } });
+      return { png, problems };
+    },
+    async close() { if (browser) await browser.close(); },
+  };
+}
+
+async function main() {
+  const mode = process.argv.includes("--check") ? "check" : "write";
+  const { cards } = JSON.parse(fs.readFileSync(path.join(__dirname, "cards.json"), "utf8"));
+  const recPath = path.join(__dirname, "renderer.json");
+  const recorded = fs.existsSync(recPath) ? JSON.parse(fs.readFileSync(recPath, "utf8")) : null;
+  const r = await run({ mode, cards, renderer: playwrightRenderer(), recorded, log: (m) => console.log(m) });
+  for (const p of r.problems) console.error(p);
+  for (const f of r.mismatches) console.error("differs from the committed file: " + f);
+  if (r.code === 2) console.error("this environment: " + JSON.stringify(r.env));
+  if (r.code === 0) console.log(mode === "check" ? `all ${cards.length} cards match the committed PNGs byte for byte` : `wrote ${cards.length} cards and scripts/og/renderer.json`);
+  else console.error(mode === "write" ? "nothing was written" : "check failed; nothing was written");
+  process.exit(r.code);
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
-module.exports = { html, W, H, SAFE };
+module.exports = { html, run, sameEnv, W, H, SAFE };

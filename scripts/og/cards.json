@@ -1,5 +1,5 @@
 {
-  "_comment": "Source for the 15 social preview cards (1200x630). Regenerate with: node scripts/og/generate.js. Numbers in chips are checked against intelligence/model.json, patterns.json, evidence.json and decisions.json by scripts/test/og.test.js.",
+  "_comment": "Source for the 15 social preview cards (1200x630). Regenerate with: node scripts/og/generate.js; verify with: node scripts/og/generate.js --check. Numbers in chips are checked against intelligence/model.json, patterns.json, evidence.json and decisions.json by scripts/test/disclosure.test.js (SC-08 tests). The renderer and fonts used for the committed PNGs are recorded in scripts/og/renderer.json.",
   "cards": [
     {
       "file": "og-image.png",
@@ -49,10 +49,10 @@
       ],
       "eyebrow": "Email Abuse Intelligence · BEC",
       "title": "Business Email Compromise",
-      "sub": "The costliest email abuse — no malware to catch.",
+      "sub": "Payment diversion and impersonation.",
       "path": "/intelligence/bec",
       "chip": "Pillar BEC · 27 techniques",
-      "alt": "Business Email Compromise — The costliest email abuse — no malware to catch. SpamCrackers, spamcrackers.com/intelligence/bec."
+      "alt": "Business Email Compromise — Payment diversion and impersonation. SpamCrackers, spamcrackers.com/intelligence/bec."
     },
     {
       "file": "intelligence/og/mal.png",

@@ -368,3 +368,112 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
     }
   });
 }
+
+/* ---------- SC-08: the generator never leaves tracked cards half-written ---------- */
+{
+  const os = require("node:os");
+  const crypto = require("node:crypto");
+  const gen = require("../og/generate.js");
+  const ROOT = path.join(__dirname, "../..");
+  const { cards } = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8"));
+  const recorded = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/renderer.json"), "utf8"));
+  const hash = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+
+  // A scratch "repository" holding copies of the 15 committed cards and renderer.json.
+  function scratch() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "og-root-"));
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "og-tmp-"));
+    for (const c of cards) {
+      fs.mkdirSync(path.dirname(path.join(root, c.file)), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, c.file), path.join(root, c.file));
+    }
+    fs.mkdirSync(path.join(root, "scripts/og"), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, "scripts/og/renderer.json"), path.join(root, "scripts/og/renderer.json"));
+    const snap = () => Object.fromEntries([...cards.map((c) => c.file), "scripts/og/renderer.json"].map((f) => [f, hash(path.join(root, f))]));
+    return { root, tmpBase, snap, done: () => { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(tmpBase, { recursive: true, force: true }); } };
+  }
+  // A fake renderer: returns the committed bytes (or other bytes) without a browser.
+  function fake({ env = recorded, bad = null, throwAt = null, alter = null } = {}) {
+    const r = { renders: 0, closed: 0 };
+    r.env = async () => env;
+    r.render = async (card) => {
+      r.renders++;
+      if (card.file === throwAt) throw new Error("renderer crashed");
+      let png = fs.readFileSync(path.join(ROOT, card.file));
+      if (card.file === alter) png = Buffer.concat([png, Buffer.from([0])]);
+      return { png, problems: card.file === bad ? [card.file + ': "x" outside the safe area'] : [] };
+    };
+    r.close = async () => { r.closed++; };
+    return r;
+  }
+
+  test("SC-08 generator: an invalid layout writes nothing and cleans up", async () => {
+    const s = scratch(), before = s.snap(), rd = fake({ bad: cards[7].file, alter: cards[0].file });
+    const r = await gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 1);
+    assert.match(r.problems[0], /outside the safe area/);
+    assert.deepEqual(s.snap(), before, "tracked cards and renderer.json unchanged");
+    assert.equal(rd.renders, cards.length, "every card is validated before deciding");
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), [], "temporary directory removed");
+    s.done();
+  });
+
+  test("SC-08 generator: a render error writes nothing and still closes the browser", async () => {
+    const s = scratch(), before = s.snap(), rd = fake({ throwAt: cards[3].file });
+    await assert.rejects(gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase }), /renderer crashed/);
+    assert.deepEqual(s.snap(), before);
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08 generator --check: byte comparison, nonzero on mismatch, never writes", async () => {
+    const s = scratch(), before = s.snap();
+    let r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake(), recorded, tmpBase: s.tmpBase });
+    assert.deepEqual([r.code, r.mismatches], [0, []]);
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake({ alter: cards[3].file }), recorded, tmpBase: s.tmpBase });
+    assert.deepEqual([r.code, r.mismatches], [1, [cards[3].file]]);
+    fs.rmSync(path.join(s.root, cards[5].file));
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake(), recorded, tmpBase: s.tmpBase });
+    assert.deepEqual([r.code, r.mismatches], [1, [cards[5].file]], "a missing committed card is a mismatch");
+    fs.copyFileSync(path.join(ROOT, cards[5].file), path.join(s.root, cards[5].file));
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake({ bad: cards[2].file }), recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 1, "an invalid layout fails the check");
+    const otherEnv = { ...recorded, chromium: "0.0.0" }, rd = fake({ env: otherEnv });
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 2, "a different renderer is reported, not compared");
+    assert.equal(rd.renders, 0);
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(s.snap(), before, "check mode wrote nothing");
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08 generator: a valid run replaces every card and records the renderer", async () => {
+    const s = scratch(), env = { ...recorded, chromium: "test" };
+    const r = await gen.run({ mode: "write", root: s.root, cards, renderer: fake({ env, alter: cards[1].file }), recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 0);
+    assert.equal(hash(path.join(s.root, cards[1].file)) === hash(path.join(ROOT, cards[1].file)), false, "replaced");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.root, "scripts/og/renderer.json"), "utf8")), env);
+    const leftovers = []; (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (p.endsWith(".part")) leftovers.push(p); } })(s.root);
+    assert.deepEqual(leftovers, []);
+    s.done();
+  });
+
+  test("SC-08: the committed renderer record names exact versions and font hashes", () => {
+    assert.match(recorded.playwright, /^\d+\.\d+\.\d+$/);
+    assert.match(recorded.chromium, /^\d+(\.\d+){3}$/);
+    assert.equal(recorded.viewport, "1200x630@1x");
+    assert.deepEqual(recorded.fonts.map((f) => f.spec), ["DejaVu Sans:style=Book", "DejaVu Sans:style=Bold", "DejaVu Sans Mono:style=Book", "DejaVu Sans Mono:style=Bold"]);
+    for (const f of recorded.fonts) { assert.match(f.sha256, /^[0-9a-f]{64}$/); assert.match(f.fontversion, /^\d+$/); }
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8"))._comment;
+    assert.match(manifest, /scripts\/test\/disclosure\.test\.js/);
+    assert.doesNotMatch(manifest, /og\.test\.js/);
+  });
+
+  test("SC-08: cards carry no unsupported superlatives (BEC line is neutral)", () => {
+    for (const c of cards) assert.doesNotMatch([c.title, c.sub, c.chip, c.alt].join(" "), /costliest|\bmost\b|\bbest\b|\bworst\b|guarantee|\bno malware\b/i, c.file);
+    assert.equal(cards.find((c) => c.file === "intelligence/og/bec.png").sub, "Payment diversion and impersonation.");
+  });
+}
