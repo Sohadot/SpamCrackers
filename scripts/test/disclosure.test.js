@@ -531,4 +531,13 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
     assert.doesNotMatch(scam, /carry no payload a scanner can catch|There is nothing to detonate|the defence is pattern recognition/);
     assert.match(scam, /href="#matrix">broadcast, hook, trust, extraction, escalation and cash-out<\/a>/, "thesis links kept");
   });
+
+  test("SC-PROM-001: scam lede, heading and social card are qualified consistently", () => {
+    const scam = fs.readFileSync(path.join(ROOT, "intelligence/scam/index.html"), "utf8");
+    const card = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8")).cards.find((c) => c.file === "intelligence/og/scam.png");
+    assert.match(scam, /Advance-fee, romance, investment, prize, employment and extortion fraud rely mainly on persuasion; some also use malicious links, attachments or software\./);
+    assert.match(scam, /<h2>The human is often the primary target\.<\/h2>/);
+    assert.equal(card.sub, "Trust, persuasion and deception.");
+    for (const t of [scam, card.sub, card.alt]) assert.doesNotMatch(t, /needs no code|persuasion alone|not the host/);
+  });
 }
