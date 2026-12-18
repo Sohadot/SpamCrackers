@@ -23,6 +23,9 @@ const https = require("https");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+// The SPF parser is shared with the browser grades (one implementation, so the
+// weekly record and the live pages cannot read the same record differently).
+const { parseSpf, spfBucket } = require("../tool-core.js");
 
 const RESOLVER = "https://dns.google/resolve";
 const TYPE = { TXT: 16, MX: 15 };
@@ -128,17 +131,18 @@ function derive(evidence) {
     if (!q[role] || !ANSWERED.has(q[role].rcode)) throw new Error(`${role} query was not answered (${q[role] && q[role].rcode})`);
     if (!Array.isArray(q[role].records)) throw new Error(`${role} records missing`);
   }
-  const spf = q.spf.records[0];
+  const spf = spfBucket(parseSpf(q.spf.records));
   const dmarcRec = q.dmarc.records[0];
   const mxCount = q.mx.records.filter((r) => mxHost(r) !== "").length;
 
-  let s = 0, spfQual = "none", dmarc = "none";
-  if (spf) { spfQual = spf.indexOf("-all") > -1 ? "-all" : (spf.indexOf("~all") > -1 ? "~all" : "soft"); s += spfQual === "-all" ? 25 : (spfQual === "~all" ? 18 : 10); }
+  // SPF: the qualifier of the first reachable "all" term (tool-core parseSpf);
+  // weights unchanged: -all 25, ~all 18, any other SPF record 10, none 0.
+  let s = spf.points, dmarc = "none";
   if (dmarcRec) { dmarc = ((dmarcRec.match(/p=([a-z]+)/i) || [])[1] || "none").toLowerCase(); s += dmarc === "reject" ? 25 : (dmarc === "quarantine" ? 20 : 10); }
   if (mxCount) s += 25;
 
   const score = Math.round((s / 75) * 100);
-  return { score, grade: grade(score), dmarc, spf: spf ? spfQual : "none", mx: mxCount > 0 };
+  return { score, grade: grade(score), dmarc, spf: spf.bucket, mx: mxCount > 0 };
 }
 
 /* ---------------- one domain ---------------- */

@@ -76,7 +76,7 @@
             {
               "@type": "HowToStep",
               "position": 3,
-              "text": "End the record with -all (hard fail). A trailing ~all only marks spoofed mail; -all rejects it."
+              "text": "End the record with -all (hard fail). With ~all, servers the record does not list get an SPF result of softfail; with -all they get fail, the strongest signal SPF can give. Each receiver decides what to do with either result."
             },
             {
               "@type": "HowToStep",
@@ -475,7 +475,7 @@
           <ol>
             <li>List every service that sends mail for you — your mail platform, marketing tool, CRM, ticketing, invoicing.</li>
             <li>Combine their published <code>include:</code> or <code>ip4:</code> mechanisms into a single SPF record.</li>
-            <li>End the record with <code>-all</code> (hard fail). A trailing <code>~all</code> only marks spoofed mail; <code>-all</code> rejects it.</li>
+            <li>End the record with <code>-all</code> (hard fail). With <code>~all</code>, servers the record does not list get an SPF result of softfail; with <code>-all</code> they get fail, the strongest signal SPF can give. Each receiver decides what to do with either result.</li>
             <li>Publish it as one TXT record on the root domain.</li>
             <li>Keep it under the 10-DNS-lookup limit; flatten or consolidate includes if you exceed it.</li>
           </ol>

@@ -438,3 +438,245 @@ test("pages: every DoH answer is bound to its question, and only the latest run 
   assert.match(obsPage, /var my=\+\+adhocSeq;/);
   assert.equal((obsPage.match(/if\(my!==adhocSeq\) return;/g) || []).length, 2);
 });
+
+// =========================================================================
+// SPF parser (RFC 7208 terms), shared by the domain check, the registry, the
+// live Observatory and the weekly record. Weights unchanged: an effective
+// -all earns 25, an effective ~all 18, any other SPF record 10, none 0.
+// =========================================================================
+const SPF_CASES = [
+  // [records, kind, bucket]
+  [[], "none", "none"],
+  [["google-site-verification=x"], "none", "none"],
+  [["v=spf10 -all"], "none", "none"],                       // not version 1
+  [["spf1 -all"], "none", "none"],
+  [["v=spf1 -all"], "hardfail", "-all"],
+  [["V=SPF1 MX -ALL"], "hardfail", "-all"],                  // case-insensitive
+  [["v=spf1   ip4:192.0.2.0/24    -all"], "hardfail", "-all"], // repeated spaces
+  [["v=spf1 ~all"], "softfail", "~all"],
+  [["v=spf1 ?all"], "neutral", "soft"],
+  [["v=spf1 +all"], "pass", "soft"],
+  [["v=spf1 all"], "pass", "soft"],
+  // hostnames that merely contain "-all" / "~all" are not the all term
+  [["v=spf1 include:spf-all.example ~all"], "softfail", "~all"],
+  [["v=spf1 include:_spf.mail-all.example ?all"], "neutral", "soft"],
+  [["v=spf1 include:spf-all.example"], "no-all", "soft"],
+  [["v=spf1 exists:%{i}.spf-all.example ~all"], "softfail", "~all"],
+  // the first all term wins; later terms are never reached
+  [["v=spf1 ~all -all"], "softfail", "~all"],
+  [["v=spf1 -all ~all"], "hardfail", "-all"],
+  [["v=spf1 ?all -all"], "neutral", "soft"],
+  // redirect= applies only when there is no all term
+  [["v=spf1 mx -all redirect=_spf.example.com"], "hardfail", "-all"],
+  [["v=spf1 redirect=_spf.example.com"], "redirect", "soft"],
+  [["v=spf1 include:_spf.example.com"], "no-all", "soft"],
+  [["v=spf1"], "no-all", "soft"],
+  // valid mechanisms and modifiers
+  [["v=spf1 ip6:2001:db8::/32 a/24 mx:mail.example.com/24//64 ptr -all"], "hardfail", "-all"],
+  [["v=spf1 exp=explain._spf.example.com -all"], "hardfail", "-all"],
+  [["v=spf1 unknown-mod=value ~all"], "softfail", "~all"],
+  // malformed: a permanent error, so no -all / ~all credit
+  [["v=spf1 -all-"], "malformed", "soft"],
+  [["v=spf1 -allow"], "malformed", "soft"],
+  [["v=spf1 include -all"], "malformed", "soft"],
+  [["v=spf1 ip4:192.0.2 -all"], "malformed", "soft"],
+  [["v=spf1 all:example.com"], "malformed", "soft"],
+  [["v=spf1 redirect=a.example redirect=b.example"], "malformed", "soft"],
+  [["v=spf1 redirect= -all"], "malformed", "soft"],
+  // more than one SPF record: a permanent error, ambiguous by definition
+  [["v=spf1 -all", "v=spf1 ~all"], "multiple", "soft"],
+  [["v=spf1 -all", "v=spf1 -all"], "multiple", "soft"],
+  [["v=spf1 -all", "v=spf10 ~all"], "hardfail", "-all"],
+];
+const POINTS = { none: 0, "-all": 25, "~all": 18, soft: 10 };
+
+test("SPF parser: adversarial records are read as whole RFC 7208 terms", () => {
+  for (const [recs, kind, bucket] of SPF_CASES) {
+    const p = T.parseSpf(recs), b = T.spfBucket(p);
+    assert.equal(p.kind, kind, JSON.stringify(recs));
+    assert.equal(b.bucket, bucket, JSON.stringify(recs));
+    assert.equal(b.points, POINTS[bucket], JSON.stringify(recs));
+    if (kind === "malformed" || kind === "multiple") assert.equal(typeof p.reason, "string");
+  }
+});
+
+test("SPF parser: the old substring rule credited hostnames containing -all (regression)", () => {
+  const rec = "v=spf1 include:spf-all.example ~all";
+  assert.ok(rec.indexOf("-all") > -1 && /-all\b/.test(rec), "the old rules would have matched");
+  assert.equal(T.spfBucket(T.parseSpf([rec])).points, 18);
+});
+
+test("SPF parity: weekly derive, live Observatory and homepage registry agree on every SPF case", () => {
+  const mx = OK(MXR("10 mx.a.example."));
+  for (const dm of [NX, OK(TXT("v=DMARC1; p=reject"))]) {
+    for (const [recs] of SPF_CASES) {
+      const root = OK(TXT("google-site-verification=x"), ...recs.map((r) => TXT(r)));
+      const live = T.liteAssess(root, dm, mx), pub = published(root, dm, mx);
+      assert.equal(live.state, "complete");
+      assert.deepEqual([live.score, live.grade, live.spf], [pub.score, pub.grade, pub.spf], JSON.stringify(recs));
+    }
+  }
+});
+
+test("SPF parity: no grading path keeps its own SPF qualifier test", () => {
+  const files = ["tool-core.js", "scripts/observatory-core.js", "index.html", "observatory/index.html"];
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(__dirname, "../..", f), "utf8");
+    assert.doesNotMatch(src, /indexOf\("[-~]all"\)|\/[-~]all\\b\//, f);
+  }
+  const page = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  assert.match(page, /spf = SCTool\.parseSpf\(spfTxt\);/);
+  assert.match(page, /var a=SCTool\.liteAssess\(r\[0\], r\[1\], r\[2\]\);/);
+  for (const kind of ["hardfail", "softfail", "neutral", "pass", "redirect", "\"no-all\"", "multiple", "malformed"])
+    assert.ok(page.includes(kind + ": ["), "homepage explains SPF kind " + kind);
+  assert.match(fs.readFileSync(path.join(__dirname, "../observatory-core.js"), "utf8"),
+    /const \{ parseSpf, spfBucket \} = require\("\.\.\/tool-core\.js"\);/);
+});
+
+test("SPF history: every archived evidence record replays to its published SPF value and score", () => {
+  const dir = path.join(__dirname, "../../observatory/evidence");
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+  assert.ok(files.length >= 5);
+  let n = 0;
+  for (const f of files) {
+    const sc = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+    for (const d of sc.domains) {
+      const want = obs.derive(d.evidence);
+      assert.deepEqual([want.spf, want.score, want.grade], [d.spf, d.score, d.grade], `${f} ${d.domain}`);
+      // and the old substring reading agrees, so the archive is unaffected
+      const first = d.evidence.queries.spf.records[0];
+      const old = !first ? "none" : first.indexOf("-all") > -1 ? "-all" : (first.indexOf("~all") > -1 ? "~all" : "soft");
+      assert.equal(old, d.spf, `${f} ${d.domain}`);
+      n++;
+    }
+  }
+  assert.ok(n >= 120, `replayed ${n} archived SPF records`);
+});
+
+// RFC 7208 §12 grammar inside terms (GM CODE-018 amendment).
+const SPF_GRAMMAR = [
+  // literal IP and prefix bounds
+  ["v=spf1 ip4:999.1.2.3/99 -all", "malformed"],
+  ["v=spf1 ip4:192.0.2.1/33 -all", "malformed"],
+  ["v=spf1 ip4:01.2.3.4 -all", "malformed"],            // qnum has no leading zero
+  ["v=spf1 ip4:192.0.2.0/24 ip4:0.0.0.0/0 -all", "hardfail"],
+  ["v=spf1 ip6::::/999 -all", "malformed"],
+  ["v=spf1 ip6:2001:db8::/129 -all", "malformed"],
+  ["v=spf1 ip6:1:2:3:4:5:6:7:8:9 -all", "malformed"],
+  ["v=spf1 ip6:12345:: -all", "malformed"],
+  ["v=spf1 ip6:1::2::3 -all", "malformed"],
+  ["v=spf1 ip6:::1 ip6:1:2:3:4:5:6:7:8/128 ip6:::ffff:192.0.2.1 -all", "hardfail"],
+  ["v=spf1 a/99 -all", "malformed"],
+  ["v=spf1 mx//999 -all", "malformed"],
+  ["v=spf1 a/32 mx//128 a:mail.example.com/0//0 -all", "hardfail"],
+  // domain-specs and macros (RFC 7208 §7.1)
+  ["v=spf1 include:%{d2r/}.example -all", "hardfail"],
+  ["v=spf1 include:%{d2r.}.example -all", "hardfail"],
+  ["v=spf1 include:%{D}._spf.example.com -all", "hardfail"],    // upper case = URL-escaped
+  ["v=spf1 exists:%{i}._spf.%{d} -all", "hardfail"],            // domain-end may be a macro
+  ["v=spf1 exists:%{ir}.%{l1r+-}._spf.%{d} -all", "hardfail"],
+  ["v=spf1 exp=explain._spf.%{d} -all", "hardfail"],
+  ["v=spf1 include:%{d2r:}.example -all", "malformed"],         // ":" is not a macro delimiter
+  ["v=spf1 include:%{x}.example -all", "malformed"],            // no macro letter x
+  ["v=spf1 include:%{c}.example -all", "malformed"],            // c is exp-only
+  ["v=spf1 include:%{d.example -all", "malformed"],             // unclosed macro
+  ["v=spf1 include:50%off.example -all", "malformed"],          // bare % must be %%, %_ or %-
+  ["v=spf1 include:localhost -all", "malformed"],               // domain-end needs "." toplabel
+  ["v=spf1 include:example.123 -all", "malformed"],             // toplabel is not all digits
+  ["v=spf1 include:_spf.example.com. -all", "hardfail"],        // trailing dot allowed
+  ["v=spf1 redirect=%{d}.example.com", "redirect"],
+  ["v=spf1 redirect=bad%domain", "malformed"],
+  ["v=spf1 future-mod=%{d} ~all", "softfail"],
+  ["v=spf1 future-mod=%z ~all", "malformed"],
+];
+
+test("SPF parser: literal IPs, prefix lengths and macro syntax follow the RFC 7208 grammar", () => {
+  for (const [rec, kind] of SPF_GRAMMAR) assert.equal(T.parseSpf([rec]).kind, kind, rec);
+});
+
+test("SPF parity: grammar cases score the same in the weekly derive and the live grades", () => {
+  const mx = OK(MXR("10 mx.a.example."));
+  for (const [rec] of SPF_GRAMMAR) {
+    const root = OK(TXT(rec));
+    const live = T.liteAssess(root, NX, mx), pub = published(root, NX, mx);
+    assert.deepEqual([live.score, live.grade, live.spf], [pub.score, pub.grade, pub.spf], rec);
+  }
+});
+
+test("SPF record selection: the weekly measurement and the browser pick the same record (v=spf10 ignored)", async () => {
+  const sets = [
+    ["v=spf10 -all"],
+    ["v=spf10 -all", "v=spf1 ~all"],
+    ["v=spf1 ~all", "v=spf1x -all"],
+    ["v=spf1 -all", "v=spf1 ~all"],
+    ["v=spf1"],
+    ["V=Spf1 -all"],
+  ];
+  for (const recs of sets) {
+    const body = (name, type) => JSON.stringify(type === "TXT" && !name.startsWith("_dmarc.")
+      ? { Status: 0, Question: [{ name, type: 16 }], Answer: recs.map((r) => ({ name, type: 16, data: `"${r}"` })) }
+      : type === "MX" ? { Status: 0, Question: [{ name, type: 15 }], Answer: [{ name, type: 15, data: "10 mx.a.example." }] }
+      : { Status: 3, Question: [{ name, type: 16 }] });
+    const transport = async (url) => {
+      const u = new URL(url);
+      return { statusCode: 200, body: body(u.searchParams.get("name"), u.searchParams.get("type")) };
+    };
+    const weekly = await obs.measure("a.example", { transport, tries: 1, retryDelayMs: 0 });
+    const root = OK(...recs.map((r) => TXT(`"${r}"`)));
+    const live = T.liteAssess(root, NX, OK(MXR("10 mx.a.example.")));
+    assert.deepEqual([weekly.spf, weekly.score], [live.spf, live.score], JSON.stringify(recs));
+    // the evidence lists every string beginning v=spf1, so an ignored one stays visible
+    assert.deepEqual(weekly.evidence.queries.spf.records, recs.filter((r) => /^v=spf1/i.test(r)));
+  }
+});
+
+test("SPF wording: results are SPF results, not receiver actions; the rubric names the first all term", () => {
+  const pages = ["index.html", "standard/index.html", "methodology/index.html", "glossary/index.html", "playbook/index.html"]
+    .map((f) => [f, fs.readFileSync(path.join(__dirname, "../..", f), "utf8")]);
+  for (const [f, src] of pages) {
+    assert.doesNotMatch(src, /asks receivers to (reject|accept|fail)|asks them to reject|-all<\/code> rejects it|-all rejects it|only marks spoofed mail|class="wt">ends in -all/, f);
+  }
+  const home = pages[0][1];
+  assert.match(home, /<td class="wt">first all term is -all<\/td>/);
+  assert.match(home, /gets an SPF result of fail\. What a receiver then does with it is the receiver's decision\./);
+  assert.match(home, /gets an SPF result of softfail/);
+  assert.match(pages[1][1], /the first <code>all<\/code> term sets the fallback SPF result, if evaluation reaches it/);
+  assert.match(pages[2][1], /not a guaranteed result for any message/);
+  assert.match(pages[2][1], /id="spf"><dt>How SPF is read<\/dt>/);
+  assert.match(pages[2][1], /Whether the names in the record exist is not checked\./);
+});
+
+// GM CODE-019 residuals: zero transformers, printable ASCII, absolute end.
+const SPF_RESIDUAL = [
+  ["v=spf1 include:%{d0}.example -all", "malformed"],
+  ["v=spf1 include:%{d00r}.example -all", "malformed"],
+  ["v=spf1 exists:%{i0.}.%{d} -all", "malformed"],
+  ["v=spf1 include:%{d}.example -all", "hardfail"],       // omitted transformer
+  ["v=spf1 include:%{d1}.example -all", "hardfail"],
+  ["v=spf1 include:%{d01r}.example -all", "hardfail"],    // value 1
+  ["v=spf1 include:%{d10r.}.example -all", "hardfail"],
+  ["v=spf1 -all\n", "malformed"],
+  ["v=spf1 -all\r", "malformed"],
+  ["v=spf1 -all\r\n", "malformed"],
+  ["v=spf1 a\t-all", "malformed"],
+  ["v=spf1 ip4:192.0.2.1\u0000 -all", "malformed"],
+  ["v=spf1 include:ex\u00e4mple.com -all", "malformed"],
+  ["v=spf1 -all\u00a0", "malformed"],
+  ["v=spf1\n-all", "none"],                               // not "v=spf1" + space or end
+  ["v=spf1 ~all", "softfail"],
+];
+
+test("SPF parser: zero transformers, control and non-ASCII characters are syntax errors", () => {
+  for (const [rec, kind] of SPF_RESIDUAL) assert.equal(T.parseSpf([rec]).kind, kind, JSON.stringify(rec));
+  // the end of a record is its absolute end: a trailing newline is not ignored
+  assert.equal(T.isSpfRecord("v=spf1\n"), false);
+  assert.equal(T.parseSpf(["v=spf1 -all\n"]).reason, "a character outside printable ASCII");
+});
+
+test("SPF parity: residual cases score the same in the weekly derive and the live grades", () => {
+  const mx = OK(MXR("10 mx.a.example."));
+  for (const [rec] of SPF_RESIDUAL) {
+    const live = T.liteAssess(OK(TXT(rec)), NX, mx), pub = published(OK(TXT(rec)), NX, mx);
+    assert.deepEqual([live.score, live.grade, live.spf], [pub.score, pub.grade, pub.spf], JSON.stringify(rec));
+  }
+});

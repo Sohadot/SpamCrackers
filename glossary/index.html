@@ -267,7 +267,7 @@
           "@type": "DefinedTerm",
           "@id": "https://spamcrackers.com/glossary/#term-spf",
           "name": "SPF",
-          "description": "A DNS TXT record listing which mail servers are authorised to send for a domain. Receivers check it against the connecting server; a record ending in -all asks them to reject everything else."
+          "description": "A DNS TXT record listing which mail servers are authorised to send for a domain. Receivers check it against the connecting server; when the record's first all term is -all, every other server gets an SPF result of fail, and each receiver decides what to do with that."
         },
         {
           "@type": "DefinedTerm",
@@ -751,9 +751,9 @@
         <p class="gdef">Phishing tailored to a specific individual using researched detail, far harder to spot than mass phishing.</p>
         <div class="gsee"><a href="/intelligence/phishing/#taxonomy">Taxonomy ↗</a></div>
       </article>
-      <article class="gterm" id="term-spf" data-text="spf sender policy framework a dns txt record listing which mail servers are authorised to send for a domain. receivers check it against the connecting server; a record ending in -all asks them to reject everything else.">
+      <article class="gterm" id="term-spf" data-text="spf sender policy framework a dns txt record listing which mail servers are authorised to send for a domain. receivers check it against the connecting server; when the record's first all term is -all, every other server gets an spf result of fail, and each receiver decides what to do with that.">
         <div class="gterm-head"><h2>SPF</h2><span class="gterm-alias">Sender Policy Framework</span></div>
-        <p class="gdef">A DNS TXT record listing which mail servers are authorised to send for a domain. Receivers check it against the connecting server; a record ending in <code>-all</code> asks them to reject everything else.</p>
+        <p class="gdef">A DNS TXT record listing which mail servers are authorised to send for a domain. Receivers check it against the connecting server; when the record's first <code>all</code> term is <code>-all</code>, every other server gets an SPF result of fail, and each receiver decides what to do with that.</p>
         <div class="gsee"><a href="/playbook/#fix-SPF">Fix it ↗</a><a href="/intelligence/spoofing/#SPO-AU-01">Abuse ↗</a></div>
       </article>
       <article class="gterm" id="term-spf-flattening" data-text="spf flattening  replacing nested spf include: mechanisms with their resolved ip addresses to stay within the 10-lookup limit.">

@@ -135,28 +135,180 @@
     return null;
   }
 
+  /* ---------- SPF policy (RFC 7208), shared by every grade ---------- */
+
+  // One SPF record is "v=spf1" followed by a space or the end of the string
+  // ("v=spf10" is not SPF). Everything else in the TXT set is ignored.
+  function isSpfRecord(t) { return /^v=spf1( |$)/i.test(String(t)); }
+
+  var SPF_MECH = /^([+\-~?]?)(all|include|a|mx|ptr|ip4|ip6|exists)(?=$|[:\/])(.*)$/i;
+  var SPF_MOD = /^([a-z][a-z0-9_.\-]*)=(.*)$/i;
+
+  // ----- RFC 7208 §12 grammar for the text after a mechanism's name -----
+  // IPv4: four decimal octets 0-255 without leading zeros (qnum).
+  function spfIp4(t) {
+    var p = t.split(".");
+    return p.length === 4 && p.every(function (o) { return /^(0|[1-9]\d{0,2})$/.test(o) && +o <= 255; });
+  }
+  // IPv6 (RFC 4291 text form): 8 groups of 1-4 hex digits, at most one "::",
+  // optionally ending in an IPv4 address that stands for the last two groups.
+  function spfIp6(t) {
+    if (!/^[0-9a-f:.]+$/i.test(t)) return false;
+    var halves = t.split("::");
+    if (halves.length > 2) return false;
+    var groups = 0;
+    for (var h = 0; h < halves.length; h++) {
+      if (halves[h] === "") continue;
+      var g = halves[h].split(":");
+      for (var k = 0; k < g.length; k++) {
+        if (k === g.length - 1 && h === halves.length - 1 && g[k].indexOf(".") > -1) {
+          if (!spfIp4(g[k])) return false;
+          groups += 2;
+        } else if (/^[0-9a-f]{1,4}$/i.test(g[k])) groups += 1;
+        else return false;
+      }
+    }
+    return halves.length === 2 ? groups <= 7 : groups === 8;
+  }
+  function spfCidr(t, max) { return /^(0|[1-9]\d{0,2})$/.test(t) && +t <= max; }
+  // macro-string: literals %x21-24 / %x26-7E and macro-expands. A macro letter
+  // in a domain-spec is one of s l o d i p h v (c r t are only allowed in exp
+  // text); transformers are digits and an optional "r"; delimiters are
+  // . - + , / _ =  (RFC 7208 §7.1). Returns the tokens, or null if invalid.
+  function spfMacroTokens(t) {
+    var out = [], i = 0;
+    while (i < t.length) {
+      if (t.charAt(i) === "%") {
+        // transformers: digits (if any) must not be all zeros (RFC 7208 §7.3)
+        var m = /^%\{[slodiphv](\d*)r?[.\-+,\/_=]*\}/i.exec(t.slice(i));
+        if (m && !/^0+$/.test(m[1])) { out.push({ macro: true, text: m[0] }); i += m[0].length; continue; }
+        if (/^%[%_\-]/.test(t.slice(i, i + 2))) { out.push({ macro: true, text: t.slice(i, i + 2) }); i += 2; continue; }
+        return null;
+      }
+      var c = t.charCodeAt(i);
+      if (c < 0x21 || c > 0x7e) return null;
+      out.push({ macro: false, text: t.charAt(i) }); i++;
+    }
+    return out;
+  }
+  // domain-spec = macro-string domain-end; domain-end = "." toplabel ["."] / macro-expand
+  var SPF_TOPLABEL = /\.([A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*|[A-Za-z0-9]+-[A-Za-z0-9\-]*[A-Za-z0-9])\.?$/;
+  function spfDomainSpec(t) {
+    var tok = spfMacroTokens(t);
+    if (!tok || !tok.length) return false;
+    if (tok[tok.length - 1].macro) return true;
+    var lit = "";
+    for (var i = tok.length - 1; i >= 0 && !tok[i].macro; i--) lit = tok[i].text + lit;
+    return SPF_TOPLABEL.test(lit);
+  }
+  // [":" domain-spec] [ip4-cidr] ["//" ip6-cidr], as for a and mx.
+  function spfDualCidr(rest) {
+    var m = /^(.*?)(?:\/(\d+))?(?:\/\/(\d+))?$/.exec(rest);
+    var dom = m[1], c4 = m[2], c6 = m[3];
+    if (c4 !== undefined && !spfCidr(c4, 32)) return false;
+    if (c6 !== undefined && !spfCidr(c6, 128)) return false;
+    return dom === "" || (dom.charAt(0) === ":" && spfDomainSpec(dom.slice(1)));
+  }
+  function spfArgOk(name, rest) {
+    var m;
+    switch (name) {
+      case "all": return rest === "";
+      case "include": case "exists": return rest.charAt(0) === ":" && spfDomainSpec(rest.slice(1));
+      case "ptr": return rest === "" || (rest.charAt(0) === ":" && spfDomainSpec(rest.slice(1)));
+      case "a": case "mx": return spfDualCidr(rest);
+      case "ip4":
+        m = /^:([^\/]+)(?:\/(\d+))?$/.exec(rest);
+        return !!m && spfIp4(m[1]) && (m[2] === undefined || spfCidr(m[2], 32));
+      case "ip6":
+        m = /^:([^\/]+)(?:\/(\d+))?$/.exec(rest);
+        return !!m && spfIp6(m[1]) && (m[2] === undefined || spfCidr(m[2], 128));
+    }
+    return false;
+  }
+
+  // The SPF policy a domain publishes, from all the TXT strings at its root.
+  // Returns {kind, record, qualifier?, reason?}. kind is one of:
+  //   "none"      no SPF record
+  //   "multiple"  more than one SPF record (RFC 7208 §4.5: permerror)
+  //   "malformed" a term the grammar does not allow (§4.6: permerror)
+  //   "hardfail" | "softfail" | "neutral" | "pass"
+  //               the qualifier of the FIRST "all" mechanism: the fallback
+  //               result for a sender that no earlier mechanism matched, if
+  //               evaluation reaches it (an earlier include can end it with an
+  //               error). Terms after it are never reached, and redirect= is
+  //               ignored (§5.1, §6.1). Not a guaranteed result for any message.
+  //   "redirect"  no "all"; the policy is delegated with redirect= (not followed)
+  //   "no-all"    no "all" and no redirect= (default result: neutral)
+  // Mechanisms are read as whole terms, so "include:spf-all.example" is not
+  // "-all". Each term is checked against the RFC 7208 §12 grammar: IPv4/IPv6
+  // literals and prefix lengths within bounds, and domain-specs with valid
+  // macro syntax. Whether names exist is not checked: DNS lookups inside the
+  // policy (include, a, mx, redirect...) are not made.
+  function parseSpf(txts) {
+    var recs = (txts || []).filter(isSpfRecord);
+    if (!recs.length) return { kind: "none", record: null };
+    if (recs.length > 1) return { kind: "multiple", record: recs[0], count: recs.length, reason: recs.length + " SPF records published" };
+    var rec = recs[0];
+    // An SPF record is printable ASCII: a control character (CR, LF, tab...)
+    // or a non-ASCII character anywhere makes it a syntax error.
+    if (!/^[\x20-\x7e]*$/.test(rec)) return { kind: "malformed", record: rec, reason: "a character outside printable ASCII" };
+    var terms = rec.split(/ +/).slice(1).filter(function (t) { return t !== ""; });
+    var first = null, redirect = 0, exp = 0;
+    for (var i = 0; i < terms.length; i++) {
+      var t = terms[i], m = SPF_MECH.exec(t);
+      if (m) {
+        var name = m[2].toLowerCase();
+        if (!spfArgOk(name, m[3])) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
+        if (name === "all" && !first) first = m[1] || "+";
+        continue;
+      }
+      var md = SPF_MOD.exec(t);
+      if (!md) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
+      var mod = md[1].toLowerCase();
+      if (mod === "redirect" || mod === "exp") {
+        if (!spfDomainSpec(md[2])) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
+        if (mod === "redirect" ? ++redirect > 1 : ++exp > 1) return { kind: "malformed", record: rec, reason: "more than one " + mod + "=" };
+      } else if (!spfMacroTokens(md[2])) return { kind: "malformed", record: rec, reason: "invalid term \u201c" + t + "\u201d" };
+    }
+    if (first) {
+      var kind = { "-": "hardfail", "~": "softfail", "?": "neutral", "+": "pass" }[first];
+      return { kind: kind, record: rec, qualifier: first + "all" };
+    }
+    return { kind: redirect ? "redirect" : "no-all", record: rec };
+  }
+
+  // The published weights, unchanged: an effective "-all" earns 25, an
+  // effective "~all" 18, any other published SPF record 10, none 0.
+  // bucket is the value the Observatory publishes: "-all" | "~all" | "soft" | "none".
+  function spfBucket(p) {
+    if (p.kind === "none") return { bucket: "none", points: 0 };
+    if (p.kind === "hardfail") return { bucket: "-all", points: 25 };
+    if (p.kind === "softfail") return { bucket: "~all", points: 18 };
+    return { bucket: "soft", points: 10 };
+  }
+
   /* ---------- Observatory lite grade (SPF · DMARC · MX) ---------- */
 
   // The live Observatory grade for one domain, from its three DoH answers
   // (null = transport failure). Evidence is checked first with assessEvidence,
   // so a nonexistent domain, a resolver failure or a partial answer yields
   // {state, reason} and no score. Only {state:"complete"} carries a score.
-  // The arithmetic is the published Observatory rubric, character for
-  // character (scripts/observatory-core.js derive(); parity is tested).
+  // The arithmetic is the published Observatory rubric, and SPF is read by the
+  // same parseSpf as scripts/observatory-core.js derive() (parity is tested).
   function liteAssess(root, dmarc, mx) {
     var a = assessEvidence({ root: root, dmarc: dmarc, mx: mx });
     if (a.state !== "complete") return a;
-    var spf = txtRecords(root).filter(function (t) { return /^v=spf1/i.test(t); })[0];
+    var spf = spfBucket(parseSpf(txtRecords(root)));
     var dmarcRec = txtRecords(dmarc).filter(function (t) { return /v=DMARC1/i.test(t); })[0];
     var mxCount = answers(mx, 15).filter(function (r) {
       return String(r.data).replace(/^\d+\s+/, "").replace(/\.$/, "") !== ""; // null MX (RFC 7505) not counted
     }).length;
     var s = 0, p = "none";
-    if (spf) s += spf.indexOf("-all") > -1 ? 25 : (spf.indexOf("~all") > -1 ? 18 : 10);
+    s += spf.points;
     if (dmarcRec) { p = ((dmarcRec.match(/p=([a-z]+)/i) || [])[1] || "none").toLowerCase(); s += p === "reject" ? 25 : (p === "quarantine" ? 20 : 10); }
     if (mxCount) s += 25;
     var score = Math.round((s / 75) * 100);
-    return { state: "complete", score: score, grade: liteGradeOf(score), dmarc: dmarcRec ? p : "none" };
+    return { state: "complete", score: score, grade: liteGradeOf(score), dmarc: dmarcRec ? p : "none", spf: spf.bucket };
   }
   function liteGradeOf(score) {
     if (score >= 95) return "A+";
@@ -242,6 +394,9 @@
     assessEvidence: assessEvidence,
     findDkim: findDkim,
     liteAssess: liteAssess,
+    isSpfRecord: isSpfRecord,
+    parseSpf: parseSpf,
+    spfBucket: spfBucket,
     normalizeDomain: normalizeDomain,
     analyzeMessage: analyzeMessage,
     messageVerdict: messageVerdict
