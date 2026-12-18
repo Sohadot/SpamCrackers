@@ -135,6 +135,56 @@
     return null;
   }
 
+  /* ---------- bounded DNS lookup (browser) ---------- */
+
+  // The only DNS endpoint the pages use (Google Public DNS, JSON API).
+  var DOH_URL = "https://dns.google/resolve";
+  // A lookup that has not fully answered (headers AND body) within this time
+  // is abandoned and counts as a transport failure: no grade rests on it.
+  // Same bound as the weekly measurement (scripts/observatory-core.js).
+  var DNS_TIMEOUT_MS = 8000;
+
+  // One DoH lookup. Resolves with the checked answer (checkAnswer) or rejects
+  // on a transport failure, a non-2xx status, bad JSON or the time limit.
+  // opts: {fetch, timeoutMs, setTimeout, clearTimeout, AbortController}
+  // (injectable so a hung request can be tested offline).
+  function dohQuery(name, type, opts) {
+    opts = opts || {};
+    var fetchFn = opts.fetch || (typeof fetch === "function" ? fetch : null);
+    var setT = opts.setTimeout || setTimeout, clearT = opts.clearTimeout || clearTimeout;
+    var AC = opts.AbortController !== undefined ? opts.AbortController : (typeof AbortController === "function" ? AbortController : null);
+    var ms = opts.timeoutMs == null ? DNS_TIMEOUT_MS : opts.timeoutMs;
+    return new Promise(function (resolve, reject) {
+      if (!fetchFn) { reject(new Error("no fetch")); return; }
+      var settled = false, ctrl = AC ? new AC() : null;
+      var timer = setT(function () {
+        if (settled) return;
+        settled = true;
+        if (ctrl) { try { ctrl.abort(); } catch (_) {} }
+        reject(new Error("dns timeout after " + ms + "ms"));
+      }, ms);
+      function finish(fn, v) { if (settled) return; settled = true; clearT(timer); fn(v); }
+      var init = { headers: { accept: "application/dns-json" } };
+      if (ctrl) init.signal = ctrl.signal;
+      var p;
+      try { p = fetchFn(DOH_URL + "?name=" + encodeURIComponent(name) + "&type=" + type, init); }
+      catch (e) { finish(reject, e); return; }
+      Promise.resolve(p)
+        .then(function (r) { if (!r || !r.ok) throw new Error("dns " + (r && r.status)); return r.json(); })
+        .then(function (j) { finish(resolve, checkAnswer(j, name, type)); },
+              function (e) { finish(reject, e); });
+    });
+  }
+
+  // A deep link (?scan= or #scan=) schedules a check a moment after load.
+  // It may only run if the visitor has done nothing since: no other check
+  // started (run sequence unchanged), the domain field still holds the linked
+  // domain, and the domain tab is still the one shown.
+  function deepLinkMayRun(scheduled, now) {
+    return !!scheduled && !!now && now.seq === scheduled.seq &&
+      now.value === scheduled.value && now.mode === "domain";
+  }
+
   /* ---------- SPF policy (RFC 7208), shared by every grade ---------- */
 
   // One SPF record is "v=spf1" followed by a space or the end of the string
@@ -389,6 +439,10 @@
     RCODE: RCODE,
     dnsOutcome: dnsOutcome,
     checkAnswer: checkAnswer,
+    DOH_URL: DOH_URL,
+    DNS_TIMEOUT_MS: DNS_TIMEOUT_MS,
+    dohQuery: dohQuery,
+    deepLinkMayRun: deepLinkMayRun,
     txtRecords: txtRecords,
     answers: answers,
     assessEvidence: assessEvidence,

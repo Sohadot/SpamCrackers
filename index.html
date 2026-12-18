@@ -1025,7 +1025,9 @@
   /* ---------- lab tabs ---------- */
   var tabs = document.querySelectorAll(".lab-tabs .tab");
   var panels = {domain:document.getElementById("panel-domain"), message:document.getElementById("panel-message")};
+  var currentMode="domain";
   function switchTab(mode){
+    currentMode=mode;
     tabs.forEach(function(t){ var on=t.dataset.mode===mode; t.classList.toggle("active",on); t.setAttribute("aria-selected",on?"true":"false"); });
     panels.domain.hidden = mode!=="domain";
     panels.message.hidden = mode!=="message";
@@ -1036,11 +1038,8 @@
   var domainInput = document.getElementById("domain");
   var DKIM_SELECTORS = ["google","selector1","selector2","default","s1","s2","k1","dkim","mail","mandrill","mxvault","pic","smtp","zoho","sig1","key1","fm1","fm2","fm3"];
 
-  function dohQuery(name, type){
-    return fetch("https://dns.google/resolve?name="+encodeURIComponent(name)+"&type="+type, {headers:{accept:"application/dns-json"}})
-      .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); })
-      .then(function(j){ return SCTool.checkAnswer(j, name, type); });
-  }
+  // bounded lookup: no answer within SCTool.DNS_TIMEOUT_MS counts as a failure
+  function dohQuery(name, type){ return SCTool.dohQuery(name, type); }
   var txtRecords = SCTool.txtRecords;
   function ck(k,st,pts,record,detail,fix){ return {k:k,st:st,pts:pts,record:record,detail:detail,fix:fix}; }
   function escapeHtml(s){ return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
@@ -1352,7 +1351,14 @@
     if(d){
       switchTab("domain"); domainInput.value=d;
       var lab=document.getElementById("lab");
-      setTimeout(function(){ if(lab) lab.scrollIntoView({behavior:reduce?"auto":"smooth"}); runDomain(); }, 500);
+      // The delayed run never overrides the visitor: if they started another
+      // check, edited the field or switched tab meanwhile, it does nothing.
+      var scheduled={seq:runSeq, value:domainInput.value, mode:currentMode};
+      setTimeout(function(){
+        if(!SCTool.deepLinkMayRun(scheduled, {seq:runSeq, value:domainInput.value, mode:currentMode})) return;
+        if(lab) lab.scrollIntoView({behavior:reduce?"auto":"smooth"});
+        runDomain();
+      }, 500);
     }
   })();
 

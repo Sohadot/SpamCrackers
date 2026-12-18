@@ -536,11 +536,8 @@
     return {g:"F", c:"var(--noise)"};
   }
   function colorFor(g){ return (g==="C")?"var(--amber)":((g==="D"||g==="F")?"var(--noise)":"var(--signal)"); }
-  function dohQuery(name,type){
-    return fetch("https://dns.google/resolve?name="+encodeURIComponent(name)+"&type="+type,{headers:{accept:"application/dns-json"}})
-      .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); })
-      .then(function(j){ return SCTool.checkAnswer(j, name, type); });
-  }
+  // bounded lookup: no answer within SCTool.DNS_TIMEOUT_MS counts as a failure
+  function dohQuery(name,type){ return SCTool.dohQuery(name,type); }
   // Live grade for one domain. Every lookup failure is kept as null evidence
   // and judged by SCTool.liteAssess: a grade only when DNS answered all three
   // questions; otherwise {state:"nxdomain"|"incomplete"|"unavailable", reason}.
