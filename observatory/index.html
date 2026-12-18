@@ -512,6 +512,7 @@
   </div>
 </footer>
 
+<script src="/tool-core.js"></script>
 <script>
 (function(){
   "use strict";
@@ -539,21 +540,17 @@
     return fetch("https://dns.google/resolve?name="+encodeURIComponent(name)+"&type="+type,{headers:{accept:"application/dns-json"}})
       .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); });
   }
-  function txt(j){ return (!j||!j.Answer)?[]:j.Answer.filter(function(a){return a.type===16;}).map(function(a){return String(a.data).replace(/^"|"$/g,"").replace(/" +"/g,"");}); }
-  function cleanDomain(v){ return v.trim().toLowerCase().replace(/^https?:[/][/]/,"").replace(/[/].*$/,"").replace(/^www[.]/,"").replace(/[^a-z0-9.-]/g,""); }
-
+  // Live grade for one domain. Every lookup failure is kept as null evidence
+  // and judged by SCTool.liteAssess: a grade only when DNS answered all three
+  // questions; otherwise {state:"nxdomain"|"incomplete"|"unavailable", reason}.
   function lite(d){
-    return Promise.all([dohQuery(d,"TXT"),dohQuery("_dmarc."+d,"TXT").catch(function(){return {};}),dohQuery(d,"MX").catch(function(){return {};})]).then(function(r){
-      var spf=txt(r[0]).find(function(t){return /^v=spf1/i.test(t);});
-      var dmarcRec=txt(r[1]).find(function(t){return /v=DMARC1/i.test(t);});
-      var mx=(r[2]&&r[2].Answer)?r[2].Answer.filter(function(a){return a.type===15 && String(a.data).replace(/^\d+\s+/,"").replace(/\.$/,"")!=="";}).length:0;
-      var s=0,p="none";
-      if(spf){ s+= spf.indexOf("-all")>-1?25:(spf.indexOf("~all")>-1?18:10); }
-      if(dmarcRec){ p=((dmarcRec.match(/p=([a-z]+)/i)||[])[1]||"none").toLowerCase(); s+=p==="reject"?25:(p==="quarantine"?20:10); }
-      if(mx) s+=25;
-      return {score:Math.round(s/75*100), dmarc:dmarcRec?p:"none"};
+    function q(name,type){ return dohQuery(name,type).catch(function(){ return null; }); }
+    return Promise.all([q(d,"TXT"), q("_dmarc."+d,"TXT"), q(d,"MX")]).then(function(r){
+      try{ return SCTool.liteAssess(r[0], r[1], r[2]); }
+      catch(_){ return {state:"incomplete", reason:"The answers could not be processed, so no grade is given."}; }
     });
   }
+  var STATE_NOTE={nxdomain:"domain not found", incomplete:"incomplete DNS answer", unavailable:"DNS unavailable"};
 
   // concurrency pool
   function pool(items, worker, n){
@@ -567,7 +564,7 @@
   }
 
   var cards = [].slice.call(document.querySelectorAll(".obs-card[data-domain]"));
-  var results = {}, ran=false, previewBlocked=false;
+  var results = {}, ran=false;
   function setSummary(counts){
     document.getElementById("st-total").textContent=counts.domains;
     document.getElementById("st-armored").textContent=counts.armored;
@@ -577,7 +574,8 @@
   function paintCard(d,rec){
     var c=document.getElementById("obs-"+d.replace(/[^a-z0-9]/g,"")); if(!c) return;
     var ge=c.querySelector(".obs-grade"), de=c.querySelector(".obs-dmarc");
-    if(!rec){ ge.textContent=previewBlocked?"live":"—"; de.textContent=previewBlocked?"runs on spamcrackers.com":"no signal"; return; }
+    if(!rec){ ge.textContent="—"; de.textContent="no signal"; return; }
+    if(rec.state && rec.state!=="complete"){ ge.textContent="—"; ge.style.color=""; de.textContent=STATE_NOTE[rec.state]||"no grade"; de.title=rec.reason||""; delete results[d]; return; }
     ge.textContent=rec.grade; ge.style.color=colorFor(rec.grade);
     var dm="DMARC "+rec.dmarc;
     if(typeof rec.delta==="number" && rec.delta!==0){ var up=rec.delta>0;
@@ -597,23 +595,31 @@
     });
   }
   // fallback: live in-browser grading if the record cannot be fetched
+  // Counts cover graded domains only; a domain without a grade is never
+  // counted as armored or exposed.
   function updateSummaryLive(){
     var vals=Object.keys(results).map(function(k){return results[k];});
-    setSummary({domains:cards.length,
+    if(!vals.length){ setSummary({domains:cards.length, armored:"—", dmarcReject:"—", exposed:"—"}); }
+    else setSummary({domains:cards.length,
       armored:vals.filter(function(r){return r.score>=85;}).length,
       dmarcReject:vals.filter(function(r){return r.dmarc==="reject";}).length,
       exposed:vals.filter(function(r){return r.score<50;}).length});
+    var el=document.getElementById("obs-measured");
+    if(el) el.textContent="Live check in this browser · "+vals.length+" of "+cards.length+" graded · SPF · DMARC · MX over public DNS";
   }
   function fromLive(){
-    var first=true;
+    var unavailable=0;
     return pool(cards, function(card){
       var d=card.getAttribute("data-domain");
-      return lite(d).then(function(res){ paintCard(d,{grade:grade(res.score).g,dmarc:res.dmarc,score:res.score}); first=false; updateSummaryLive(); })
-        .catch(function(){
-          if(first){ previewBlocked=true; var b=document.getElementById("obs-banner"); b.hidden=false; b.innerHTML='<b>Preview sandbox:</b> live DNS is blocked here. On spamcrackers.com the Observatory serves a dated record and re-checks live.'; }
-          paintCard(d,null);
-        });
-    }, 6).then(updateSummaryLive);
+      return lite(d).then(function(res){
+        if(res.state==="unavailable") unavailable++;
+        paintCard(d, res.state==="complete" ? {grade:res.grade,dmarc:res.dmarc,score:res.score} : res);
+        updateSummaryLive();
+      });
+    }, 6).then(function(){
+      updateSummaryLive();
+      if(unavailable===cards.length){ var b=document.getElementById("obs-banner"); b.hidden=false; b.innerHTML='<b>DNS unavailable:</b> the published record could not be loaded and this browser could not reach the DNS resolver, so no grades are shown.'; }
+    });
   }
   function runAll(){ if(ran) return; ran=true; fromRecord().catch(function(){ return fromLive(); }); }
   var trigger=document.querySelector(".obs-summary");
@@ -623,9 +629,17 @@
   // ad-hoc check
   var q=document.getElementById("obs-q"), adhoc=document.getElementById("obs-adhoc");
   function runAdhoc(){
-    var d=cleanDomain(q.value); if(!d||d.indexOf(".")===-1){ adhoc.innerHTML='<div class="obs-banner" style="border-style:solid;color:var(--noise)">Enter a valid domain, e.g. yourcompany.com</div>'; return; }
+    var n=SCTool.normalizeDomain(q.value);
+    if(!n.ok){ adhoc.innerHTML='<div class="obs-banner" style="border-style:solid;color:var(--noise)"></div>'; adhoc.firstChild.textContent=n.reason; return; }
+    var d=n.domain;
     adhoc.innerHTML='<div class="obs-card" style="border:1px solid var(--line-strong);border-radius:8px"><div class="obs-top"><span class="obs-dom mono">'+d+'</span><span class="obs-grade mono">···</span></div><div class="obs-dmarc mono">checking…</div></div>';
     lite(d).then(function(res){
+      if(res.state!=="complete"){
+        var label={nxdomain:"Domain not found",incomplete:"No grade — incomplete DNS answer",unavailable:"No grade — DNS unavailable"}[res.state]||"No grade";
+        adhoc.innerHTML='<div class="obs-banner" style="border-style:solid"><b></b> <span></span> <a class="ilink" href="/?scan='+encodeURIComponent(d)+'">Run the full check →</a></div>';
+        adhoc.querySelector("b").textContent=label+":"; adhoc.querySelector("span").textContent=res.reason;
+        return;
+      }
       var m=grade(res.score);
       adhoc.innerHTML='<a class="obs-card" href="/?scan='+encodeURIComponent(d)+'" style="border:1px solid '+m.c+';border-radius:8px"><div class="obs-top"><span class="obs-dom mono">'+d+'</span><span class="obs-grade mono" style="color:'+m.c+'">'+m.g+'</span></div><div class="obs-dmarc mono">DMARC '+res.dmarc+' · full report →</div></a>';
     }).catch(function(){
