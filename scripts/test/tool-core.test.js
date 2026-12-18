@@ -148,7 +148,7 @@ test("SC-02/SC-07: Arabic phishing is flagged as outside the rules' language", (
   const r = T.analyzeMessage("عزيزي العميل، تم إيقاف حسابك البنكي مؤقتاً. يرجى تأكيد بياناتك فوراً عبر الرابط التالي: http://bank-secure-check.example/ar");
   assert.equal(r.nonEnglish, true);
   assert.equal(r.verdict.key, "inconclusive");
-  assert.match(r.verdict.desc, /only read English/);
+  assert.match(r.verdict.desc, /written for English and are not validated for other languages/);
   assertNoCleanClaim(r);
 });
 

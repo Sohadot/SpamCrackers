@@ -81,7 +81,7 @@
         {
           "@type": "Question",
           "name": "What is a good email security score?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Under the SpamCrackers Standard, an A (85 or above) means your domain is armored: a valid SPF hard-fail policy, a published DKIM key, and an enforced DMARC policy. Anything graded C or below leaves gaps a spoofer can exploit." }
+          "acceptedAnswer": { "@type": "Answer", "text": "A grade is a score band, not a pass mark. The full grade from the domain check gives SPF, DKIM, DMARC and MX up to 25 points each: A is 85–94 and A+ is 95–100. A+ needs a hard-fail SPF (-all), a DKIM key found on a probed selector, DMARC at quarantine or reject, and MX. An A can be reached in several ways, including SPF -all, a DKIM key, DMARC p=none and MX (exactly 85). A DKIM key the check cannot find costs its 25 points even if the domain signs mail, so the full grade can be lower than the domain's real setup. The Observatory and the homepage registry show a separate index grade from SPF, DMARC and MX only, rescaled to 100. Either grade reads published DNS policy; it does not show how receiving servers act on it." }
         },
         {
           "@type": "Question",
@@ -634,7 +634,7 @@
     <div class="sec-head reveal">
       <span class="eyebrow">03 · Live tool</span>
       <h2>Crack your domain's signal.</h2>
-      <p style="color:var(--ink-dim);margin-top:1rem;max-width:56ch">Enter your domain and we run a live DNS forensics pass — <b style="color:var(--signal)">SPF, DKIM, DMARC and MX</b> — to see whether your mail is armored against spoofing, or wide open. Or switch to message mode and crack a single email.</p>
+      <p style="color:var(--ink-dim);margin-top:1rem;max-width:56ch">Enter your domain and we run a live DNS forensics pass — <b style="color:var(--signal)">SPF, DKIM, DMARC and MX</b> — and grade the published records A+ to F. Or switch to message mode and check a single email against six keyword rules written for English.</p>
     </div>
 
     <div class="lab-shell reveal">
@@ -670,7 +670,7 @@
               <button class="chip" type="button" data-sample="ham">✓ real mail</button>
             </div>
             <button class="btn btn-primary lab-run" id="run" type="button">▶ Run the crack</button>
-            <p class="lab-fine">Analysed in your browser. The message is never sent or stored.</p>
+            <p class="lab-fine">Six keyword rules written for English, run in your browser. They have not been validated for other languages. The message is never sent or stored.</p>
           </div>
         </div>
         <div class="lab-out" id="out">
@@ -687,19 +687,19 @@
   <div class="wrap">
     <div class="sec-head reveal">
       <span class="eyebrow">04 · The standard</span>
-      <h2>One standard. Four pillars. A single grade.</h2>
-      <p style="color:var(--ink-dim);margin-top:1rem;max-width:58ch">Trust comes from showing your work. Every domain is graded the same transparent way — no black box, no opinion. Here is exactly how a domain earns its grade under the <a class="ilink" href="/standard/">SpamCrackers Standard v1.0</a>.</p>
+      <h2>One standard. Two scopes. One scale.</h2>
+      <p style="color:var(--ink-dim);margin-top:1rem;max-width:58ch">Trust comes from showing your work. Every domain is graded from the records it publishes in DNS, the same way every time. The domain check gives the <b>full grade</b> below; the registry and the Observatory give the <b>index grade</b>, from SPF, DMARC and MX only, on the same A+ to F scale. Both follow the <a class="ilink" href="/standard/">SpamCrackers Standard v1.0</a>.</p>
     </div>
     <div class="std-cols">
       <div class="std-rubric reveal">
-        <div class="std-label">The four pillars · 25 pts each</div>
+        <div class="std-label">The full grade · four pillars · 25 pts each</div>
         <table class="std-table">
-          <thead><tr><th>Pillar</th><th>What it proves</th><th class="wt">Full marks</th></tr></thead>
+          <thead><tr><th>Pillar</th><th>What is read from public DNS</th><th class="wt">Full marks</th></tr></thead>
           <tbody>
-            <tr><td class="pk">SPF</td><td>Only authorized servers may send as you</td><td class="wt">ends in -all</td></tr>
-            <tr><td class="pk">DKIM</td><td>Messages carry a verifiable signature</td><td class="wt">key published</td></tr>
-            <tr><td class="pk">DMARC</td><td>Receivers are told to reject impostors</td><td class="wt">p=reject</td></tr>
-            <tr><td class="pk">MX</td><td>Mail is actually received and routed</td><td class="wt">resolves</td></tr>
+            <tr><td class="pk">SPF</td><td>A <code>v=spf1</code> record and its <code>all</code> qualifier</td><td class="wt">ends in -all</td></tr>
+            <tr><td class="pk">DKIM</td><td>A public signing key on one of 19 probed selectors</td><td class="wt">key found on a probed selector</td></tr>
+            <tr><td class="pk">DMARC</td><td>A <code>v=DMARC1</code> record and its <code>p=</code> policy</td><td class="wt">p=reject</td></tr>
+            <tr><td class="pk">MX</td><td>MX records naming hosts that accept mail for the domain</td><td class="wt">at least one MX host</td></tr>
           </tbody>
         </table>
       </div>
@@ -724,7 +724,7 @@
     <div class="sec-head reveal">
       <span class="eyebrow">05 · The registry</span>
       <h2>The signal, read at scale.</h2>
-      <p style="color:var(--ink-dim);margin-top:1rem;max-width:58ch">A live index of how recognizable domains score against <a class="ilink" href="#standard">the Standard</a> — graded on their public policy records (SPF · DMARC · MX) the moment you scroll here. See many more in the <a class="ilink" href="/observatory/">full Observatory</a>, or <a class="ilink" href="#lab">run your own check.</a></p>
+      <p style="color:var(--ink-dim);margin-top:1rem;max-width:58ch">How recognizable domains score on the <b>index grade</b> — SPF · DMARC · MX only, rescaled to 100, DKIM not included — read live the moment you scroll here. It is not the same number as the full grade from the domain check (<a class="ilink" href="/methodology/#index">why</a>). See many more in the <a class="ilink" href="/observatory/">full Observatory</a>, or <a class="ilink" href="#lab">run your own check.</a></p>
     </div>
     <div class="lab-banner" id="regbanner" hidden></div>
     <div class="reg-grid reveal" id="reggrid"></div>
@@ -746,7 +746,7 @@
       </details>
       <details class="faq-item">
         <summary>What is a good email security score?</summary>
-        <div class="faq-a">Under <a class="ilink" href="#standard">the SpamCrackers Standard</a>, an <b>A</b> (85 or above) means your domain is armored: a valid SPF hard-fail policy, a published DKIM key, and an enforced DMARC policy. Anything graded C or below leaves gaps a spoofer can exploit.</div>
+        <div class="faq-a">A grade is a score band, not a pass mark. The full grade from the domain check gives SPF, DKIM, DMARC and MX up to 25 points each: A is 85–94 and A+ is 95–100. A+ needs a hard-fail SPF (<code>-all</code>), a DKIM key found on a probed selector, DMARC at quarantine or reject, and MX. An A can be reached in several ways, including SPF -all, a DKIM key, DMARC <code>p=none</code> and MX (exactly 85). A DKIM key the check cannot find costs its 25 points even if the domain signs mail, so the full grade can be lower than the domain's real setup. The Observatory and the homepage registry show a separate index grade from SPF, DMARC and MX only, rescaled to 100. Either grade reads published DNS policy; it does not show how receiving servers act on it. Full details: <a class="ilink" href="/methodology/#index">Methodology → the two grades</a>.</div>
       </details>
       <details class="faq-item">
         <summary>What happens to the domains and messages I enter?</summary>
@@ -1052,7 +1052,7 @@
       if(/-all\b/.test(spf)){ score+=25; checks.push(ck("SPF","pass",25,spf,"Hard-fail policy (-all): senders you didn't authorize are rejected.",null)); }
       else if(/~all\b/.test(spf)){ score+=18; checks.push(ck("SPF","warn",18,spf,"Soft-fail (~all): spoofed mail is accepted but marked.","Tighten to -all once you're sure every sender is listed.")); }
       else { score+=10; checks.push(ck("SPF","warn",10,spf,"SPF exists but ends with a neutral/permissive qualifier.","End your SPF record with -all to actually block spoofing.")); }
-    } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Anyone can send mail as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
+    } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Nothing published says which servers may send as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
 
     if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Receivers can verify messages signed with this key.",null)); }
     else { checks.push(ck("DKIM","unknown",0,null,"No DKIM key found on the "+DKIM_SELECTORS.length+" common selectors checked. This does not show that DKIM is absent: a key published under another selector cannot be seen from DNS alone.","If you don't sign mail yet, turn on DKIM in your mail provider and publish the key it gives you. If you do, your provider's selector is not one of the common ones checked.")); }
@@ -1074,12 +1074,12 @@
   }
 
   function grade(score){
-    if(score>=95) return {g:"A+",tier:"SOVEREIGN",color:"var(--signal)",desc:"meets every check in the Standard"};
-    if(score>=85) return {g:"A", tier:"ARMORED", color:"var(--signal)",desc:"strong published defenses against impersonation"};
-    if(score>=70) return {g:"B", tier:"GUARDED", color:"var(--signal)",desc:"solid, with room to harden"};
-    if(score>=50) return {g:"C", tier:"PARTIAL", color:"var(--amber)", desc:"gaps a spoofer can use"};
-    if(score>=30) return {g:"D", tier:"EXPOSED", color:"var(--noise)", desc:"weak controls — easily spoofed"};
-    return {g:"F", tier:"OPEN", color:"var(--noise)", desc:"wide open to impersonation"};
+    if(score>=95) return {g:"A+",tier:"SOVEREIGN",color:"var(--signal)",desc:"top band: every graded control at or near full marks"};
+    if(score>=85) return {g:"A", tier:"ARMORED", color:"var(--signal)",desc:"strong published policies, with one or more controls short of full marks"};
+    if(score>=70) return {g:"B", tier:"GUARDED", color:"var(--signal)",desc:"published policies with clear gaps"};
+    if(score>=50) return {g:"C", tier:"PARTIAL", color:"var(--amber)", desc:"important controls missing or weak"};
+    if(score>=30) return {g:"D", tier:"EXPOSED", color:"var(--noise)", desc:"most controls missing or weak"};
+    return {g:"F", tier:"OPEN", color:"var(--noise)", desc:"little or no published authentication"};
   }
   function today(){ return new Date().toISOString().slice(0,10); }
   function fallbackCopy(t){ try{ var ta=document.createElement("textarea"); ta.value=t; ta.style.position="fixed"; ta.style.opacity="0"; document.body.appendChild(ta); ta.focus(); ta.select(); document.execCommand("copy"); document.body.removeChild(ta); }catch(_){} }
@@ -1092,7 +1092,7 @@
   function buildReport(d,res,m){
     var lines=["SPAMCRACKERS — DOMAIN SIGNAL REPORT",
       "domain : "+d,
-      "grade  : "+m.g+" ("+m.tier+") — "+res.score+"/100",
+      "grade  : "+m.g+" ("+m.tier+") — "+res.score+"/100 (full grade: SPF, DKIM, DMARC, MX)",
       "date   : "+today(), ""];
     res.checks.forEach(function(c){
       var st=c.st==="pass"?"PASS":(c.st==="warn"?"WEAK":(c.st==="unknown"?"NOT FOUND":"FAIL"));
@@ -1146,7 +1146,7 @@
     seal.innerHTML='<div class="seal-grade" style="color:'+m.color+';border-color:'+m.color+'">'+m.g+'</div>'
       +'<div class="seal-meta"><div class="seal-domain">'+escapeHtml(d)+'</div>'
       +'<div class="seal-tier" style="color:'+m.color+'">'+m.tier+' · '+res.score+'/100</div>'
-      +'<div class="seal-std">SpamCrackers Standard v1.0 · '+today()+'</div></div>';
+      +'<div class="seal-std">Full grade · SpamCrackers Standard v1.0 · '+today()+'</div></div>';
     out.appendChild(seal);
     var sub=document.createElement("div"); sub.className="mono"; sub.style.cssText="font-size:var(--step--1);color:var(--ink-dim);margin-top:.8rem;letter-spacing:.04em";
     sub.textContent="→ "+m.desc;

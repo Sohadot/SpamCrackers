@@ -56,7 +56,7 @@
       "@type": "TechArticle",
       "@id": "https://spamcrackers.com/standard/#article",
       "headline": "The SpamCrackers Standard for Email Authentication (v1.0)",
-      "description": "A single, transparent A+ to F grade for a domain's email authentication — SPF, DKIM, DMARC and MX — computed live in the browser against public DNS.",
+      "description": "A single, transparent A+ to F grade for a domain's published email authentication — SPF, DKIM, DMARC and MX — computed live in the browser against public DNS.",
       "url": "https://spamcrackers.com/standard/",
       "isPartOf": {
         "@id": "https://spamcrackers.com/#website"
@@ -76,37 +76,37 @@
           "@type": "DefinedTerm",
           "termCode": "A+",
           "name": "A+ — Sovereign",
-          "description": "The reference standard — fully armored across all four controls. (score 95–100)"
+          "description": "Top band: every graded control at or near full marks. (score 95–100)"
         },
         {
           "@type": "DefinedTerm",
           "termCode": "A",
           "name": "A — Armored",
-          "description": "Protected against impersonation, with strong enforcement. (score 85–94)"
+          "description": "Strong published policies, with one or more controls short of full marks. (score 85–94)"
         },
         {
           "@type": "DefinedTerm",
           "termCode": "B",
           "name": "B — Guarded",
-          "description": "Solid, with room to harden one control further. (score 70–84)"
+          "description": "Published policies with clear gaps. (score 70–84)"
         },
         {
           "@type": "DefinedTerm",
           "termCode": "C",
           "name": "C — Partial",
-          "description": "Real gaps a spoofer can exploit today. (score 50–69)"
+          "description": "Important controls missing or weak. (score 50–69)"
         },
         {
           "@type": "DefinedTerm",
           "termCode": "D",
           "name": "D — Exposed",
-          "description": "Weak controls — the domain is easily spoofed. (score 30–49)"
+          "description": "Most controls missing or weak. (score 30–49)"
         },
         {
           "@type": "DefinedTerm",
           "termCode": "F",
           "name": "F — Open",
-          "description": "Wide open to impersonation. No meaningful protection. (score 0–29)"
+          "description": "Little or no published authentication. (score 0–29)"
         }
       ]
     },
@@ -386,8 +386,8 @@
   <div class="wrap">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span class="sep">/</span><span class="here">The Standard</span></nav>
     <div class="eyebrow">The SpamCrackers Standard · v1.0</div>
-    <h1>One grade for email trust.</h1>
-    <p class="lede">Email authentication is four separate records and a lot of jargon. The Standard turns them into a single, transparent grade — <strong>A+ to F</strong> — for whether a domain is armored against impersonation. Public rubric, computed <a class="ilink" href="/#lab">live in your browser</a>, versioned and citable.</p>
+    <h1>One scale for email authentication.</h1>
+    <p class="lede">Email authentication is four separate records and a lot of jargon. The Standard turns what a domain publishes into a transparent grade — <strong>A+ to F</strong>. The domain check gives the full grade from all four records; the Observatory gives an index grade from three, on the same scale. Public rubric, computed <a class="ilink" href="/#lab">live in your browser</a>, versioned and citable.</p>
   </div>
 </section>
 
@@ -396,7 +396,7 @@
     <div class="sec-head reveal"><span class="eyebrow">01 · Why a standard</span><h2>Posture you can read at a glance.</h2></div>
     <div class="prose reveal">
       <p>Ask most tools whether your email is secure and you get four raw verdicts and a shrug. Is a soft-fail SPF with monitoring-only DMARC good or bad? Compared to what? Raw pass/fail hides the answer that actually matters: <em>how exposed am I, and to whom?</em></p>
-      <p>The Standard answers that in one symbol. It weighs the four controls that determine whether someone can send mail as you, rolls them into a score, and maps that score to a grade with a plain meaning — from <strong>Sovereign</strong> to <strong>Open</strong>. The rubric is public and fixed, so two domains graded a year apart are graded the same way.</p>
+      <p>The Standard answers that in one symbol. It reads the four records a domain publishes for email authentication, scores each against a fixed rubric, adds them up, and maps that score to a fixed band — from <strong>Sovereign</strong> to <strong>Open</strong>. The tier names label score bands; what reaches each band is set by the rubric below. The rubric is public and fixed, so two domains graded a year apart are graded the same way.</p>
     </div>
   </div>
 </section>
@@ -406,33 +406,34 @@
     <div class="sec-head reveal"><span class="eyebrow">02 · What it grades</span><h2>Four controls. Twenty-five points each.</h2></div>
     <div class="std2-cols">
       <div class="std2-card reveal">
-        <div class="std2-label">The rubric · 100 points</div>
+        <div class="std2-label">The full grade · 100 points</div>
         <table class="rub-table">
 
         <tr>
           <td><span class="idchip">SPF</span></td>
-          <td class="pk">Only servers you authorise may send as your domain.<div class="rub-why">Without it, anyone can send mail as you and no record contradicts them. SPF is the foundation of sender identity.</div></td>
+          <td class="pk">A published SPF record (<code>v=spf1</code>) and its <code>all</code> qualifier.<div class="rub-why">SPF lists the servers the domain says may send for it; <code>-all</code> asks receivers to fail anything else. The grade reads the published policy, not how a receiver applies it.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
         <tr>
           <td><span class="idchip">DKIM</span></td>
-          <td class="pk">Every message carries a signature receivers can verify.<div class="rub-why">A cryptographic proof that the message is genuinely yours and unaltered — impossible to forge without your private key.</div></td>
+          <td class="pk">A public DKIM key on one of 19 probed selectors.<div class="rub-why">A published key lets receivers verify signatures on the domain's mail. The grade checks that a key is published, not that mail is actually signed.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
         <tr>
           <td><span class="idchip">DMARC</span></td>
-          <td class="pk">Receivers are told to reject anything that fails.<div class="rub-why">Ties SPF and DKIM to the visible From address and enforces a policy. The only control that reliably stops exact-domain spoofing.</div></td>
+          <td class="pk">A published DMARC record (<code>v=DMARC1</code>) and its <code>p=</code> policy.<div class="rub-why">DMARC asks receivers to check that SPF or DKIM aligns with the visible From address, and says what to do when it does not. <code>p=reject</code> asks the most; each receiver decides what it applies.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
         <tr>
           <td><span class="idchip">MX</span></td>
-          <td class="pk">Mail is received and can be filtered.<div class="rub-why">No MX means no inbound mail — and nowhere to apply inbound protection. It anchors the receiving side of the domain.</div></td>
+          <td class="pk">MX records naming hosts that accept mail for the domain.<div class="rub-why">MX shows where the domain receives mail. The grade checks that MX hosts are published, not that they accept or filter mail.</div></td>
           <td class="wt mono">+25</td>
         </tr>
         </table>
+        <p class="rub-why" style="margin-top:1rem">The <a class="ilink" href="/observatory/">Observatory</a> and the homepage registry show a separate <b>index grade</b>: SPF, DMARC and MX only, rescaled from 75 to 100. The same domain can score differently on the two; <a class="ilink" href="/methodology/#index">see why</a>.</p>
       </div>
       <div class="std2-card reveal">
         <div class="std2-label">The grade scale</div>
@@ -440,37 +441,37 @@
         <div class="grade2-row">
           <span class="grade2-g" style="color:var(--signal)">A+</span>
           <span class="grade2-r mono">95–100</span>
-          <div class="grade2-meta"><span class="grade2-tier">Sovereign</span><span class="grade2-desc">The reference standard — fully armored across all four controls.</span></div>
+          <div class="grade2-meta"><span class="grade2-tier">Sovereign</span><span class="grade2-desc">Top band: every graded control at or near full marks.</span></div>
         </div>
 
         <div class="grade2-row">
           <span class="grade2-g" style="color:var(--signal)">A</span>
           <span class="grade2-r mono">85–94</span>
-          <div class="grade2-meta"><span class="grade2-tier">Armored</span><span class="grade2-desc">Protected against impersonation, with strong enforcement.</span></div>
+          <div class="grade2-meta"><span class="grade2-tier">Armored</span><span class="grade2-desc">Strong published policies, with one or more controls short of full marks.</span></div>
         </div>
 
         <div class="grade2-row">
           <span class="grade2-g" style="color:var(--signal)">B</span>
           <span class="grade2-r mono">70–84</span>
-          <div class="grade2-meta"><span class="grade2-tier">Guarded</span><span class="grade2-desc">Solid, with room to harden one control further.</span></div>
+          <div class="grade2-meta"><span class="grade2-tier">Guarded</span><span class="grade2-desc">Published policies with clear gaps.</span></div>
         </div>
 
         <div class="grade2-row">
           <span class="grade2-g" style="color:var(--amber)">C</span>
           <span class="grade2-r mono">50–69</span>
-          <div class="grade2-meta"><span class="grade2-tier">Partial</span><span class="grade2-desc">Real gaps a spoofer can exploit today.</span></div>
+          <div class="grade2-meta"><span class="grade2-tier">Partial</span><span class="grade2-desc">Important controls missing or weak.</span></div>
         </div>
 
         <div class="grade2-row">
           <span class="grade2-g" style="color:var(--noise)">D</span>
           <span class="grade2-r mono">30–49</span>
-          <div class="grade2-meta"><span class="grade2-tier">Exposed</span><span class="grade2-desc">Weak controls — the domain is easily spoofed.</span></div>
+          <div class="grade2-meta"><span class="grade2-tier">Exposed</span><span class="grade2-desc">Most controls missing or weak.</span></div>
         </div>
 
         <div class="grade2-row">
           <span class="grade2-g" style="color:var(--noise)">F</span>
           <span class="grade2-r mono">0–29</span>
-          <div class="grade2-meta"><span class="grade2-tier">Open</span><span class="grade2-desc">Wide open to impersonation. No meaningful protection.</span></div>
+          <div class="grade2-meta"><span class="grade2-tier">Open</span><span class="grade2-desc">Little or no published authentication.</span></div>
         </div>
       </div>
     </div>
@@ -484,7 +485,7 @@
       <div class="method-cell"><h3>Live &amp; in-browser</h3><p>Every check is graded in your browser from public DNS, read over DNS-over-HTTPS from Google Public DNS, which receives the domain name queried. No scan is sent to a server of ours. <a class="ilink" href="/methodology/#data-flows">What leaves your browser →</a></p></div>
       <div class="method-cell"><h3>Deterministic</h3><p>The same records always produce the same grade. The rubric and thresholds are published here and fixed within a version.</p></div>
       <div class="method-cell"><h3>Transparent</h3><p>Each result shows the record it read and the exact fix for every gap, mapped to the <a class="ilink" href="/playbook/">Remediation Playbook</a>.</p></div>
-      <div class="method-cell"><h3>One honest caveat</h3><p>DKIM is detected against a set of common selectors. A domain using a custom selector may show DKIM as not found even when it is present — the single heuristic in an otherwise exact grade. SPF, DMARC and MX are read directly.</p></div>
+      <div class="method-cell"><h3>DKIM is probed, not proven</h3><p>DKIM is looked up on 19 common selectors. A key on any other selector is not found and scores 0, so a domain that signs mail that way is capped at 75 (B) on the full grade. Not found is not absent.</p></div>
     </div>
     <p class="sub reveal" style="margin-top:1.8rem">The complete specification — data acquisition, the exact scoring table, scope, and the threats to validity that bound every grade — is documented in the <a class="ilink" href="/methodology/">Methodology &amp; Limitations</a>.</p>
   </div>
