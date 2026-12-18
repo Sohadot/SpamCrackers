@@ -359,12 +359,21 @@
 <section style="border-top:none;padding-top:2.6rem">
   <div class="wrap narrow">
     <div class="sec-head reveal"><span class="eyebrow">01 · Data acquisition</span><h2>Read directly from public DNS.</h2>
-      <p class="sub">Every grade is derived only from public DNS records, queried over DNS-over-HTTPS from Google's resolver (<code>dns.google/resolve</code>). There is no crawling, no mail is sent, and nothing about the domain or the visitor is stored. Four record lookups are made:</p></div>
+      <p class="sub">Every grade is derived only from public DNS records, queried over DNS-over-HTTPS from Google's resolver (<code>dns.google/resolve</code>). There is no crawling and no mail is sent. The lookups are made by your browser, so Google's resolver receives the names queried and your IP address; what it keeps is governed by Google's policy, not ours (see <a class="ilink" href="#data-flows">What leaves your browser</a>). Four record lookups are made:</p></div>
     <div class="mth-list reveal">
       <div class="mth-item"><dt>SPF</dt><dd><code>TXT</code> at the apex; the record beginning <code>v=spf1</code> is read for its <code>all</code> qualifier.</dd></div>
       <div class="mth-item"><dt>DMARC</dt><dd><code>TXT</code> at <code>_dmarc.&lt;domain&gt;</code>; the <code>p=</code> policy tag is read from the <code>v=DMARC1</code> record.</dd></div>
       <div class="mth-item"><dt>MX</dt><dd><code>MX</code> at the apex; presence of one or more hosts is scored.</dd></div>
       <div class="mth-item"><dt>DKIM</dt><dd><code>TXT</code> at <code>&lt;selector&gt;._domainkey.&lt;domain&gt;</code> across 19 common selectors: <span class="mono" style="color:var(--ink-dim);font-size:.9em">google, selector1, selector2, default, s1, s2, k1, dkim, mail, mandrill, mxvault, pic, smtp, zoho, sig1, key1, fm1, fm2, fm3</span>. The first key found scores DKIM.</dd></div>
+    </div>
+    <h3 id="data-flows" class="reveal" style="margin-top:2.4rem">What leaves your browser</h3>
+    <div class="mth-list reveal">
+      <div class="mth-item"><dt>Messages</dt><dd>Text pasted into message mode is analysed by script in your browser. It is not sent anywhere and not saved.</dd></div>
+      <div class="mth-item"><dt>Domain checks</dt><dd>Your browser sends each record name it needs (the domain, <code>_dmarc.&lt;domain&gt;</code> and 19 <code>&lt;selector&gt;._domainkey.&lt;domain&gt;</code> names) to Google Public DNS at <code>dns.google</code>. Google receives those names and your IP address, as with any web request, and handles them under its own privacy policy. SpamCrackers runs no server of its own for checks and receives no copy.</dd></div>
+      <div class="mth-item"><dt>Example lookups</dt><dd>The homepage registry looks up six example domains when it scrolls into view, so viewing it also sends those names and your IP address to <code>dns.google</code>. The Observatory page shows its published weekly record; it queries <code>dns.google</code> only if that record cannot be loaded, or when you use its own check box.</dd></div>
+      <div class="mth-item"><dt>Recent scans</dt><dd>The last 8 domains you grade, with their grades, are kept in your browser's local storage (key <code>sc_ledger</code>) so you can re-run them. They stay until you press <b>Clear</b> under the tool or clear site data in your browser. They are never sent anywhere.</dd></div>
+      <div class="mth-item"><dt>Waitlist</dt><dd>Submitting the waitlist form sends the email address to Formspree (<code>formspree.io</code>), the form service that collects signups for us. No copy is kept in your browser; if the form cannot be reached or returns an error, the page says the signup is not confirmed.</dd></div>
+      <div class="mth-item"><dt>Hosting</dt><dd>Like any website, the host that serves these pages receives standard request data such as your IP address and browser type, and may keep logs under its own policy. SpamCrackers adds no analytics or tracking scripts of its own.</dd></div>
     </div>
   </div>
 </section>

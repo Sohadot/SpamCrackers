@@ -13,8 +13,10 @@
   Governance: https://spamcrackers.com/intelligence/governance/
 
 /* TECH */
-  Static site. No server-side code, no accounts, no tracking.
-  Domain checks run in your browser over DNS-over-HTTPS.
+  Static site. No server-side code, no accounts, no analytics or
+  tracking scripts of our own. Domain checks run in your browser over
+  DNS-over-HTTPS via Google Public DNS, which receives the names
+  queried. Data flows: https://spamcrackers.com/methodology/#data-flows
   Standards: HTML5, JSON-LD, Atom, Content-Security-Policy, WCAG AA.
 
-  Last updated: 2026-07-16
+  Last updated: 2026-12-18

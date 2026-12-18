@@ -9,7 +9,7 @@ Live: **[spamcrackers.com](https://spamcrackers.com/)**
 
 SpamCrackers is a static, privacy-first site with two halves that reinforce each other:
 
-1. **A tool** — grade any domain's email authentication (SPF, DKIM, DMARC, MX) live in the browser, against the transparent **SpamCrackers Standard** (A+ to F). No server, no storage, no tracking.
+1. **A tool** — grade any domain's email authentication (SPF, DKIM, DMARC, MX) live in the browser, against the transparent **SpamCrackers Standard** (A+ to F). No server of our own in the loop: the browser reads public DNS from Google Public DNS (`dns.google`), and pasted messages never leave the browser. Full data-flow disclosure: [/methodology/#data-flows](https://spamcrackers.com/methodology/#data-flows).
 2. **A reference** — the **Email Abuse Intelligence Reference Model**: a defensive, analytical classification of how email abuse works, across six pillars and 163 techniques, each with a stable identifier.
 
 The loop is the point: **Tool → Diagnosis → Reference → Remediation → Recheck.**
@@ -68,7 +68,7 @@ The Observatory is a **dated record**, not just a live view. `scripts/observe.js
 
 ## Principles
 
-- **Static & private** — no server-side code, no accounts, no tracking. Domain checks run in-browser over DNS-over-HTTPS.
+- **Static & private** — no server-side code, no accounts, no analytics or tracking scripts of our own. Domain checks run in-browser over DNS-over-HTTPS via Google Public DNS, which receives the names queried; recent scans are kept only in the browser's local storage until cleared.
 - **Defensive by definition** — the model classifies and defends; it never provides operational attack content. See [governance](https://spamcrackers.com/intelligence/governance/).
 - **Deterministic** — the same input always maps to the same identifier and grade; the rubric is public.
 - **Accessible** — WCAG AA contrast, reduced-motion aware, keyboard-focus states, both light and dark themes.
