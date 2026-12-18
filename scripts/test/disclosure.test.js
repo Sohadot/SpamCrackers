@@ -34,6 +34,9 @@ const RETIRED_CLAIMS = [
   /no storage, no tracking/i,
   /running entirely in your browser/i,
   /stored only in this browser/i,
+  /Nothing is saved in your browser/i,
+  /keeps no copy\b(?! of)/i,
+  /receives no copy/i,
 ];
 
 test("SC-04: retired privacy claims appear in no public page or text file", () => {
@@ -67,11 +70,13 @@ test("SC-04: visible FAQ answer and structured-data answer say the same thing", 
 
 test("SC-04: disclosure names every actual data flow", () => {
   const ld = faqJsonLd().find((q) => q.name === Q).acceptedAnswer.text;
-  for (const must of [/analysed only in your browser/, /dns\.google/, /IP address/, /local storage/, /Clear/, /Formspree/, /host that serves these pages/]) {
+  for (const must of [/analysed in your browser/, /dns\.google/, /IP address/, /local storage/, /Clear/, /Formspree/, /host serving these pages/]) {
     assert.match(ld, must);
   }
   const mth = read("methodology/index.html");
   assert.match(mth, /id="data-flows"/);
+  // "no copy on a server of ours" is kept distinct from the local ledger and Formspree
+  assert.match(ld, /No scan is sent to a server of ours/);
   for (const must of [/sc_ledger/, /dns\.google/, /formspree\.io/, /Hosting/, /no analytics or tracking scripts of its own/]) assert.match(mth, must);
 });
 
@@ -82,7 +87,7 @@ test("SC-04: every link to the data-flow section resolves", () => {
 
 test("SC-04: the domain and message panels each state where input goes", () => {
   assert.match(index, /the domain name is sent to Google Public DNS \(dns\.google\)/);
-  assert.match(index, /Analysed only in your browser: the message is never sent anywhere or saved\./);
+  assert.match(index, /Analysed in your browser\. The message is never sent or stored\./);
 });
 
 /* ---------- SC-04: actual data flows match the words ---------- */
@@ -99,7 +104,7 @@ test("SC-04: no new network destinations (CSP connect-src and fetch targets unch
 test("SC-04: the waitlist keeps no local copy of email addresses", () => {
   assert.doesNotMatch(index, /setItem\("sc_waitlist"/);
   assert.match(index, /localStorage\.removeItem\("sc_waitlist"\)/);
-  assert.match(index, /Nothing is saved in your browser\./);
+  assert.match(index, /This page keeps no copy of your address in your browser's storage\./);
 });
 
 test("SC-04: waitlist outcomes are truthful (no fake reservation or queue position)", () => {
@@ -116,7 +121,23 @@ test("SC-04: recent scans are bounded, disclosed and clearable", () => {
 
 /* ---------- SC-05: the hero animation is not presented as usage ---------- */
 
-test("SC-05: no LIVE usage counter; the animation is labelled as an illustration", () => {
-  assert.doesNotMatch(index, /id="cleared"|clearedCount|noise samples cracked|LIVE ·/);
-  assert.match(index, /Illustration — an animated field, not live data/);
+test("SC-05: no LIVE usage counter and no metric presented in its place", () => {
+  assert.doesNotMatch(index, /id="cleared"|clearedCount|noise samples cracked|LIVE ·|not live data/);
+});
+
+/* ---------- ADR-0001: dated note appended, original record unchanged ---------- */
+
+test("ADR-0001: dated supersession note is appended without rewriting the original", () => {
+  const d = JSON.parse(read("decisions.json"));
+  const a = d.decisions.find((x) => x.id === "ADR-0001");
+  assert.equal(a.decision, "Ship a fully static site; run domain checks in the browser over DNS-over-HTTPS. No server, no accounts, no storage.");
+  assert.match(a.tradeoff, /There is no place to persist per-user history\.$/);
+  assert.equal(a.notes.length, 1);
+  assert.equal(a.notes[0].date, "2026-12-18");
+  assert.match(a.notes[0].note, /local storage/);
+  assert.match(a.notes[0].note, /Formspree/);
+  const page = read("decisions/index.html");
+  assert.match(page, /No server, no accounts, no storage\./);
+  assert.match(page, /id="adr-0001-note-2026-12-18"/);
+  assert.equal(JSON.parse(read("catalog.json")).documents.find((x) => x.id === "decisions").version, d.version);
 });

@@ -86,7 +86,7 @@
         {
           "@type": "Question",
           "name": "What happens to the domains and messages I enter?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Messages you paste are analysed only in your browser and are never sent anywhere. Domain checks are not fully local: to read public DNS records, your browser sends the domain name, and the record names built from it, to Google Public DNS (dns.google), which also sees your IP address, as with any web request. The homepage registry makes the same kind of lookups for six example domains when you scroll to it. SpamCrackers runs no server of its own for checks and keeps no copy of what you enter. Your last 8 scanned domains and their grades are saved in this browser's local storage so you can re-run them, and stay there until you clear them with the Clear button under the tool. The waitlist sends the email address you submit to Formspree (formspree.io), the form service that collects signups for us. Like any website, the host that serves these pages receives standard request data such as your IP address." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Messages you paste are analysed in your browser and never sent anywhere. A domain check reads public DNS records through Google Public DNS (dns.google), which receives the domain name, the record names built from it and your IP address; the homepage registry makes the same lookups for six example domains when you scroll to it. No scan is sent to a server of ours: SpamCrackers runs none for checks. This site keeps your last 8 domains and grades in your browser's local storage so you can re-run them, until you press Clear under the tool. Waitlist signups go to Formspree (formspree.io), the form service that collects them for us. As with any website, the host serving these pages receives standard request data such as your IP address." }
         },
         {
           "@type": "Question",
@@ -561,7 +561,6 @@
   </div>
   <div class="hero-readout wrap" aria-hidden="true">
     <span class="probe-hint">↳ move your cursor over the field — it clears the noise</span>
-    <span>Illustration — an animated field, not live data</span>
   </div>
 </section>
 
@@ -671,7 +670,7 @@
               <button class="chip" type="button" data-sample="ham">✓ real mail</button>
             </div>
             <button class="btn btn-primary lab-run" id="run" type="button">▶ Run the crack</button>
-            <p class="lab-fine">Analysed only in your browser: the message is never sent anywhere or saved.</p>
+            <p class="lab-fine">Analysed in your browser. The message is never sent or stored.</p>
           </div>
         </div>
         <div class="lab-out" id="out">
@@ -715,7 +714,7 @@
       </div>
     </div>
     <p class="reveal" style="margin-top:2.4rem;color:var(--ink-dim);max-width:64ch">Graded below an A? Every gap has a fix. The <a class="ilink" href="/playbook/">Remediation Playbook</a> walks you through SPF, DKIM, DMARC and MX step by step — with example records and the exact abuse each one shuts down.</p>
-    <p class="std-trust reveal"><b>What leaves your browser.</b> Messages you paste are analysed in your browser and never sent anywhere. A domain check sends the domain name to Google Public DNS to read its public records; SpamCrackers has no server of its own in that loop and keeps no copy. Your recent scans stay in this browser until you clear them. <a class="ilink" href="/methodology/#data-flows">Every data flow, in full →</a></p>
+    <p class="std-trust reveal"><b>What leaves your browser.</b> Messages you paste are analysed in your browser and never sent anywhere. A domain check reads public records through Google Public DNS, which receives the domain name; no scan is sent to a server of ours. Your recent scans stay in this browser until you clear them. <a class="ilink" href="/methodology/#data-flows">Every data flow →</a></p>
   </div>
 </section>
 
@@ -751,7 +750,7 @@
       </details>
       <details class="faq-item">
         <summary>What happens to the domains and messages I enter?</summary>
-        <div class="faq-a">Messages you paste are analysed only in your browser and are never sent anywhere. Domain checks are not fully local: to read public DNS records, your browser sends the domain name, and the record names built from it, to Google Public DNS (<code>dns.google</code>), which also sees your IP address, as with any web request. The homepage registry makes the same kind of lookups for six example domains when you scroll to it. SpamCrackers runs no server of its own for checks and keeps no copy of what you enter. Your last 8 scanned domains and their grades are saved in this browser's local storage so you can re-run them, and stay there until you clear them with the Clear button under the tool. The waitlist sends the email address you submit to Formspree (<code>formspree.io</code>), the form service that collects signups for us. Like any website, the host that serves these pages receives standard request data such as your IP address. Full details: <a class="ilink" href="/methodology/#data-flows">Methodology → What leaves your browser</a>.</div>
+        <div class="faq-a">Messages you paste are analysed in your browser and never sent anywhere. A domain check reads public DNS records through Google Public DNS (<code>dns.google</code>), which receives the domain name, the record names built from it and your IP address; the homepage registry makes the same lookups for six example domains when you scroll to it. No scan is sent to a server of ours: SpamCrackers runs none for checks. This site keeps your last 8 domains and grades in your browser's local storage so you can re-run them, until you press Clear under the tool. Waitlist signups go to Formspree (<code>formspree.io</code>), the form service that collects them for us. As with any website, the host serving these pages receives standard request data such as your IP address. Full details: <a class="ilink" href="/methodology/#data-flows">Methodology → What leaves your browser</a>.</div>
       </details>
       <details class="faq-item">
         <summary>How do I fix a low grade?</summary>
@@ -776,7 +775,7 @@
       <button class="btn btn-primary" type="submit">Reserve my spot</button>
     </form>
     <div class="wl-note mono" id="wlnote" role="status" aria-live="polite"></div>
-    <p class="wl-fine mono">Submitting sends your email address to Formspree (formspree.io), the form service that collects signups for us. Nothing is saved in your browser.</p>
+    <p class="wl-fine mono">Signups go to Formspree (formspree.io), the form service that collects them for us. This page keeps no copy of your address in your browser's storage.</p>
   </div>
 </section>
 

@@ -1,7 +1,7 @@
 {
   "name": "SpamCrackers — Architecture Decision Record",
   "description": "Retrospectively recorded architecture decisions: the reasoning behind key choices, the alternatives rejected, and the trade-off each one accepts.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "recorded": "2026-07-16",
   "license": "CC-BY-4.0",
   "url": "https://spamcrackers.com/decisions/",
@@ -28,7 +28,14 @@
           "rejectedBecause": "Unnecessary for content that is deterministic and cache-friendly; it would trade the privacy guarantee for marginal speed."
         }
       ],
-      "tradeoff": "Checks are bounded to what public DNS over HTTPS and the browser allow — most notably the DKIM selector heuristic (ADR-0008). There is no place to persist per-user history."
+      "tradeoff": "Checks are bounded to what public DNS over HTTPS and the browser allow — most notably the DKIM selector heuristic (ADR-0008). There is no place to persist per-user history.",
+      "notes": [
+        {
+          "date": "2026-12-18",
+          "note": "The decision stands: no server of ours performs or receives checks. Its shorthand “no storage”, and the trade-off line on per-user history, are narrowed by later practice: the browser keeps the last 8 scanned domains and grades in local storage until cleared, domain lookups are read through Google Public DNS, and waitlist signups go to Formspree. The full data flows are in the Methodology.",
+          "url": "https://spamcrackers.com/methodology/#data-flows"
+        }
+      ]
     },
     {
       "id": "ADR-0002",
