@@ -9,7 +9,7 @@ Live: **[spamcrackers.com](https://spamcrackers.com/)**
 
 SpamCrackers is a static, privacy-first site with two halves that reinforce each other:
 
-1. **A tool** — grade any domain's email authentication (SPF, DKIM, DMARC, MX) live in the browser, against the transparent **SpamCrackers Standard** (A+ to F). No server of our own in the loop: the browser reads public DNS from Google Public DNS (`dns.google`), and pasted messages never leave the browser. Full data-flow disclosure: [/methodology/#data-flows](https://spamcrackers.com/methodology/#data-flows).
+1. **A tool** — grade any domain's email authentication (SPF, DKIM, DMARC, MX) live in the browser, against the transparent **SpamCrackers Standard** (A+ to F). This is the *full grade*; the Observatory and the homepage registry show a separate *index grade* from SPF, DMARC and MX only. No server of our own in the loop: the browser reads public DNS from Google Public DNS (`dns.google`), and pasted messages never leave the browser. Full data-flow disclosure: [/methodology/#data-flows](https://spamcrackers.com/methodology/#data-flows).
 2. **A reference** — the **Email Abuse Intelligence Reference Model**: a defensive, analytical classification of how email abuse works, across six pillars and 163 techniques, each with a stable identifier.
 
 The loop is the point: **Tool → Diagnosis → Reference → Remediation → Recheck.**

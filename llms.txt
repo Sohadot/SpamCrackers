@@ -5,7 +5,7 @@
 Key facts for machine consumers:
 - Namespace `EAI`; identifiers are permanent (e.g. `SPO-AU-03`, `EAP-01`, `EAI-EV-AUTH`).
 - Reference Model v1.0.0: 6 pillars, 163 techniques, a 24-axis / 128-class taxonomy, 8 documented campaign patterns, and a 5-class / 4-tier evidence & confidence model.
-- The SpamCrackers Standard grades a domain A+ to F from public DNS (SPF/DKIM/DMARC/MX). DKIM is probed against common selectors; the Observatory index omits DKIM and rescales — see the Methodology for the exact reconciliation and threats to validity.
+- The SpamCrackers Standard grades a domain A+ to F from public DNS. The full grade (domain check) scores SPF/DKIM/DMARC/MX at 25 points each; DKIM is probed against 19 common selectors, and not found is not proof of absence. The index grade (Observatory, homepage registry, weekly record) omits DKIM and rescales SPF/DMARC/MX from 75 to 100. Tier names label score bands, not guarantees — see the Methodology for the exact reconciliation and threats to validity.
 - License: CC BY 4.0. DOI (concept, always-latest): 10.5281/zenodo.21395837. Attribution: SpamCrackers, https://spamcrackers.com/.
 
 ## Machine-readable datasets

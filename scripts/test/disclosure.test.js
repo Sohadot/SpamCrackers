@@ -87,7 +87,7 @@ test("SC-04: every link to the data-flow section resolves", () => {
 
 test("SC-04: the domain and message panels each state where input goes", () => {
   assert.match(index, /the domain name is sent to Google Public DNS \(dns\.google\)/);
-  assert.match(index, /Analysed in your browser\. The message is never sent or stored\./);
+  assert.match(index, /Six English keyword rules, run in your browser\. Text in other languages is not assessed, whatever its script\. The message is never sent or stored\./);
 });
 
 /* ---------- SC-04: actual data flows match the words ---------- */
@@ -140,4 +140,102 @@ test("ADR-0001: dated supersession note is appended without rewriting the origin
   assert.match(page, /No server, no accounts, no storage\./);
   assert.match(page, /id="adr-0001-note-2026-12-18"/);
   assert.equal(JSON.parse(read("catalog.json")).documents.find((x) => x.id === "decisions").version, d.version);
+});
+
+/* ---------- SC-06/07: grade claims match the arithmetic; scope is labelled ---------- */
+
+const RETIRED_GRADE_CLAIMS = [
+  /means your domain is armored/i,
+  /fully armored/i,
+  /meets every check in the Standard/i,
+  /protected against impersonation/i,
+  /wide open to impersonation/i,
+  /armored against/i,
+  /One armored domain/i,
+  /no effective authentication/i,
+];
+
+test("SC-06: retired categorical grade claims appear in no public page or text file", () => {
+  const hits = [];
+  for (const f of publicFiles()) {
+    const s = fs.readFileSync(f, "utf8");
+    for (const re of RETIRED_GRADE_CLAIMS) if (re.test(s)) hits.push(`${path.relative(ROOT, f)}: ${re}`);
+  }
+  assert.deepEqual(hits, []);
+});
+
+// The full-grade arithmetic as published (Methodology table).
+const SPF = [["-all", 25], ["~all", 18], ["neutral", 10], ["none", 0]];
+const DKIM = [["found", 25], ["not found", 0]];
+const DMARC = [["reject", 25], ["quarantine", 20], ["none", 10], ["absent", 0]];
+const MXS = [["mx", 25], ["none", 0]];
+function* fullCombos() {
+  for (const s of SPF) for (const k of DKIM) for (const d of DMARC) for (const m of MXS)
+    yield { spf: s[0], dkim: k[0], dmarc: d[0], mx: m[0], score: s[1] + k[1] + d[1] + m[1] };
+}
+
+test("SC-06: the FAQ's A+ requirement is exactly what the full-grade arithmetic gives", () => {
+  for (const c of fullCombos()) {
+    const stated = c.spf === "-all" && c.dkim === "found" && (c.dmarc === "quarantine" || c.dmarc === "reject") && c.mx === "mx";
+    assert.equal(c.score >= 95, stated, JSON.stringify(c));
+  }
+  // and the stated A example is a real 85
+  assert.equal([...fullCombos()].find((c) => c.spf === "-all" && c.dkim === "found" && c.dmarc === "none" && c.mx === "mx").score, 85);
+  const ld = faqJsonLd().find((q) => q.name === "What is a good email security score?").acceptedAnswer.text;
+  assert.match(ld, /A\+ needs a hard-fail SPF \(-all\), a DKIM key found on a probed selector, DMARC at quarantine or reject, and MX/);
+  assert.match(ld, /SPF -all, a DKIM key, DMARC p=none and MX \(exactly 85\)/);
+});
+
+test("SC-06: visible FAQ and structured-data FAQ give the same grade answer", () => {
+  const q = "What is a good email security score?";
+  const ld = faqJsonLd().find((x) => x.name === q).acceptedAnswer.text;
+  const m = index.match(new RegExp(`<summary>${q.replace(/\?/g, "\\?")}</summary>\\s*<div class="faq-a">([\\s\\S]*?)</div>`));
+  assert.ok(m);
+  assert.equal(strip(m[1]).replace(/ Full details: .*$/, ""), ld);
+});
+
+test("SC-06: one wording for the grade bands everywhere", () => {
+  const std = read("standard/index.html"), mth = read("methodology/index.html");
+  const terms = JSON.parse(std.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])["@graph"]
+    .find((x) => x["@type"] === "DefinedTermSet").hasDefinedTerm;
+  assert.equal(terms.length, 6);
+  for (const t of terms) {
+    const desc = t.description.replace(/ \(score [^)]+\)$/, "");
+    const lower = (desc[0].toLowerCase() + desc.slice(1)).replace(/\.$/, "");
+    assert.ok(std.includes(`<span class="grade2-desc">${desc}</span>`), `standard table: ${t.termCode}`);
+    assert.ok(mth.includes(`<td>${lower}</td>`), `methodology table: ${t.termCode}`);
+    assert.ok(index.includes(`g:"${t.termCode}"`) && index.includes(`desc:"${lower}"`), `homepage seal: ${t.termCode}`);
+  }
+});
+
+test("SC-06: the two grades are named wherever a grade is shown", () => {
+  const obsPage = read("observatory/index.html"), mth = read("methodology/index.html"), std = read("standard/index.html");
+  assert.match(mth, /id="index"/);
+  assert.match(mth, /<b>full grade<\/b>/);
+  assert.match(mth, /<b>index grade<\/b>/);
+  assert.match(index, /Full grade · SpamCrackers Standard v1\.0/);
+  assert.match(index, /on the <b>index grade<\/b> — SPF · DMARC · MX only/);
+  assert.match(std, /separate <b>index grade<\/b>/);
+  assert.match(obsPage, /<meta name="description" content="[^"]*index grade[^"]*"/);
+  assert.match(obsPage, /index A or better/);
+  // the "reject" count is labelled as what it counts
+  assert.match(obsPage, /<div class="l">DMARC p=reject<\/div>/);
+  assert.doesNotMatch(obsPage, /DMARC enforced/);
+});
+
+test("SC-06: DKIM not found is described as not proof of absence", () => {
+  const mth = read("methodology/index.html"), std = read("standard/index.html");
+  assert.match(mth, /not proof that DKIM is absent/);
+  assert.match(mth, /Not found is not absent\./);
+  assert.match(std, /Not found is not absent\./);
+});
+
+test("SC-07: the message check is described as English keyword rules regardless of script", () => {
+  const mth = read("methodology/index.html");
+  assert.match(index, /Six English keyword rules, run in your browser\. Text in other languages is not assessed, whatever its script\./);
+  assert.match(mth, /<dt>Message mode<\/dt><dd>The message check is six English keyword rules\. It does not read other languages, in Latin or any other script/);
+  const T = require("../../tool-core.js");
+  const fr = T.analyzeMessage("Bonjour, merci pour le rapport du troisième trimestre. Pouvons-nous nous voir jeudi ?");
+  assert.equal(fr.verdict.key, "inconclusive");
+  assert.match(fr.verdict.desc, /English keyword rules/);
 });

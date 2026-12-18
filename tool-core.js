@@ -229,7 +229,7 @@
     if (score >= 30) return { key: "suspect", label: "SUSPECT", desc: "warning signs found — verify before acting" };
     var note = nonEnglish
       ? "the rules only read English; this message is mostly in another script, so they could not assess it"
-      : "the keyword rules found too little to judge — this is not a sign that the message is safe";
+      : "the English keyword rules found too little to judge — this is not a sign that the message is safe";
     return { key: "inconclusive", label: hits ? "WEAK SIGNALS" : "INCONCLUSIVE", desc: note };
   }
 

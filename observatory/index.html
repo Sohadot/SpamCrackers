@@ -7,7 +7,7 @@
 <meta name="referrer" content="strict-origin-when-cross-origin" />
 <link rel="alternate" type="application/atom+xml" title="SpamCrackers updates" href="/feed.xml" />
 <title>The Observatory — Email Security Posture Index | SpamCrackers</title>
-<meta name="description" content="A live index of how well-known domains score against the SpamCrackers Standard for email authentication — SPF, DMARC and MX — checked in your browser against public DNS. Check any domain instantly." />
+<meta name="description" content="A dated weekly index of how well-known domains score on the SpamCrackers index grade — SPF, DMARC and MX, DKIM not included — measured against public DNS. Check any domain instantly." />
 <link rel="canonical" href="https://spamcrackers.com/observatory/" />
 <meta name="robots" content="index, follow, max-image-preview:large" />
 <meta name="theme-color" content="#08090D" media="(prefers-color-scheme: dark)" />
@@ -17,13 +17,13 @@
 <meta property="og:site_name" content="SpamCrackers" />
 <meta property="og:url" content="https://spamcrackers.com/observatory/" />
 <meta property="og:title" content="The Observatory — Email Security Posture Index" />
-<meta property="og:description" content="How well-known domains score against the SpamCrackers Standard — checked live in your browser." />
+<meta property="og:description" content="How well-known domains score on the SpamCrackers index grade (SPF, DMARC, MX) — a dated weekly record." />
 <meta property="og:image" content="https://spamcrackers.com/og-image.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="The Observatory — Email Security Posture Index" />
-<meta name="twitter:description" content="How well-known domains score against the SpamCrackers Standard, checked live." />
+<meta name="twitter:description" content="How well-known domains score on the SpamCrackers index grade — a dated weekly record." />
 <meta name="twitter:image" content="https://spamcrackers.com/og-image.png" />
 <script type="application/ld+json">
 {
@@ -337,7 +337,7 @@
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span class="sep">/</span><span class="here">The Observatory</span></nav>
     <div class="eyebrow">Email security posture · at scale</div>
     <h1>The Observatory.</h1>
-    <p class="lede">How does the web's email actually hold up? This is an <strong>open, dated record</strong> of how well-known domains score against the <a class="ilink" href="/standard/">SpamCrackers Standard</a> — measured weekly against public DNS and kept in the open, so posture can be tracked over time. Check any domain live below.</p>
+    <p class="lede">How does the web's email actually hold up? This is an <strong>open, dated record</strong> of how well-known domains score on the <a class="ilink" href="/methodology/#index">index grade</a> of the <a class="ilink" href="/standard/">SpamCrackers Standard</a> — SPF, DMARC and MX, measured weekly against public DNS and kept in the open, so posture can be tracked over time. Check any domain live below.</p>
   </div>
 </section>
 
@@ -345,9 +345,9 @@
   <div class="wrap">
     <div class="obs-summary reveal">
       <div class="obs-stat"><div class="n" id="st-total">24</div><div class="l">domains watched</div></div>
-      <div class="obs-stat"><div class="n" id="st-armored">—</div><div class="l">grade A or better</div></div>
-      <div class="obs-stat"><div class="n" id="st-reject" >—</div><div class="l">DMARC enforced</div></div>
-      <div class="obs-stat"><div class="n" id="st-exposed">—</div><div class="l">exposed (D/F)</div></div>
+      <div class="obs-stat"><div class="n" id="st-armored">—</div><div class="l">index A or better</div></div>
+      <div class="obs-stat"><div class="n" id="st-reject" >—</div><div class="l">DMARC p=reject</div></div>
+      <div class="obs-stat"><div class="n" id="st-exposed">—</div><div class="l">index D or F</div></div>
     </div>
     <p class="obs-measured mono reveal" id="obs-measured" style="color:var(--mute);font-size:var(--step--1);margin-top:1rem"></p>
 
@@ -358,7 +358,7 @@
     <div id="obs-adhoc"></div>
     <div class="obs-banner" id="obs-banner" hidden></div>
 
-    <p class="obs-note reveal"><b>Method:</b> the Observatory grades each domain on its public policy records — <b>SPF · DMARC · MX</b> — the same fast pass used across the site, measured weekly and published as an open record. A full grade including DKIM is available for any single domain in the <a class="ilink" href="/#lab">domain check</a>. The complete dataset is machine-readable: <a class="ilink" href="/observatory/latest.json">latest.json</a> (CC BY 4.0), with an immutable weekly archive. The <b>Check any domain</b> box above runs live in your browser, reading public DNS from Google Public DNS (<code>dns.google</code>), which receives the domain name; <a class="ilink" href="/methodology/#data-flows">what leaves your browser</a>. How the index score relates to the full grade — and every limitation — is set out in the <a class="ilink" href="/methodology/">Methodology</a>.</p>
+    <p class="obs-note reveal"><b>Method:</b> the Observatory shows the <b>index grade</b>: each domain's public policy records — <b>SPF · DMARC · MX</b> — rescaled from 75 to 100, DKIM not included, measured weekly and published as an open record. A full grade including DKIM is available for any single domain in the <a class="ilink" href="/#lab">domain check</a>. The complete dataset is machine-readable: <a class="ilink" href="/observatory/latest.json">latest.json</a> (CC BY 4.0), with an immutable weekly archive. The <b>Check any domain</b> box above runs live in your browser, reading public DNS from Google Public DNS (<code>dns.google</code>), which receives the domain name; <a class="ilink" href="/methodology/#data-flows">what leaves your browser</a>. How the index score relates to the full grade — and every limitation — is set out in the <a class="ilink" href="/methodology/">Methodology</a>.</p>
 
 
       <div class="obs-cat reveal">
@@ -591,7 +591,7 @@
       cards.forEach(function(card){ var d=card.getAttribute("data-domain"); paintCard(d, byDom[d]||null); });
       setSummary(rec.counts);
       var el=document.getElementById("obs-measured");
-      if(el){ el.textContent="Measured "+rec.measuredDate+" · SPF · DMARC · MX over public DNS"+(rec.previous?(" · previous "+rec.previous):""); }
+      if(el){ el.textContent="Measured "+rec.measuredDate+" · index grade: SPF · DMARC · MX over public DNS"+(rec.previous?(" · previous "+rec.previous):""); }
       return true;
     });
   }
@@ -606,7 +606,7 @@
       dmarcReject:vals.filter(function(r){return r.dmarc==="reject";}).length,
       exposed:vals.filter(function(r){return r.score<50;}).length});
     var el=document.getElementById("obs-measured");
-    if(el) el.textContent="Live check in this browser · "+vals.length+" of "+cards.length+" graded · SPF · DMARC · MX over public DNS";
+    if(el) el.textContent="Live check in this browser · "+vals.length+" of "+cards.length+" graded · index grade: SPF · DMARC · MX over public DNS";
   }
   function fromLive(){
     var unavailable=0;
@@ -645,7 +645,7 @@
         return;
       }
       var m=grade(res.score);
-      adhoc.innerHTML='<a class="obs-card" href="/?scan='+encodeURIComponent(d)+'" style="border:1px solid '+m.c+';border-radius:8px"><div class="obs-top"><span class="obs-dom mono">'+d+'</span><span class="obs-grade mono" style="color:'+m.c+'">'+m.g+'</span></div><div class="obs-dmarc mono">DMARC '+res.dmarc+' · full report →</div></a>';
+      adhoc.innerHTML='<a class="obs-card" href="/?scan='+encodeURIComponent(d)+'" style="border:1px solid '+m.c+';border-radius:8px"><div class="obs-top"><span class="obs-dom mono">'+d+'</span><span class="obs-grade mono" style="color:'+m.c+'">'+m.g+'</span></div><div class="obs-dmarc mono">index grade · DMARC '+res.dmarc+' · full grade →</div></a>';
     }).catch(function(){
       if(my!==adhocSeq) return;
       adhoc.innerHTML='<div class="obs-banner" style="border-style:solid">Couldn\'t reach DNS right now — try again, or run the <a class="ilink" href="/?scan='+encodeURIComponent(d)+'">full check</a>.</div>';

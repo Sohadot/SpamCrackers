@@ -368,7 +368,7 @@
     </div>
     <h3 id="data-flows" class="reveal" style="margin-top:2.4rem">What leaves your browser</h3>
     <div class="mth-list reveal">
-      <div class="mth-item"><dt>Messages</dt><dd>Text pasted into message mode is analysed in your browser. It is never sent or stored.</dd></div>
+      <div class="mth-item"><dt>Messages</dt><dd>Text pasted into message mode is checked in your browser against six English keyword rules. It is never sent or stored.</dd></div>
       <div class="mth-item"><dt>Domain checks</dt><dd>Your browser sends each record name it needs (the domain, <code>_dmarc.&lt;domain&gt;</code> and 19 <code>&lt;selector&gt;._domainkey.&lt;domain&gt;</code> names) to Google Public DNS at <code>dns.google</code>. Google receives those names and your IP address, as with any web request, and handles them under its own privacy policy. No scan is sent to a server of ours: SpamCrackers runs none for checks.</dd></div>
       <div class="mth-item"><dt>Example lookups</dt><dd>The homepage registry looks up six example domains when it scrolls into view, so viewing it also sends those names and your IP address to <code>dns.google</code>. The Observatory page shows its published weekly record; it queries <code>dns.google</code> only if that record cannot be loaded, or when you use its own check box.</dd></div>
       <div class="mth-item"><dt>Recent scans</dt><dd>The last 8 domains you grade, with their grades, are kept in your browser's local storage (key <code>sc_ledger</code>) so you can re-run them, until you press <b>Clear</b> under the tool or clear site data in your browser. They are never sent anywhere.</dd></div>
@@ -381,7 +381,7 @@
 <section>
   <div class="wrap narrow">
     <div class="sec-head reveal"><span class="eyebrow">02 · Scoring</span><h2>Four controls, twenty-five points each.</h2>
-      <p class="sub">The full <a class="ilink" href="/standard/">domain check</a> scores four controls out of 25 for a total out of 100. The mapping from record to points is fixed:</p></div>
+      <p class="sub">The <b>full grade</b> from the <a class="ilink" href="/standard/">domain check</a> scores four controls out of 25 for a total out of 100. The mapping from record to points is fixed:</p></div>
     <div class="mth-scroll reveal">
       <table class="mth-table">
         <thead><tr><th>Control</th><th>Condition</th><th style="text-align:right">Points</th></tr></thead>
@@ -391,7 +391,7 @@
           <tr><td><span class="idchip">SPF</span></td><td>neutral / permissive qualifier (<code>?all</code>, <code>+all</code>, no <code>all</code>)</td><td class="mono mth-pts">10</td></tr>
           <tr><td><span class="idchip">SPF</span></td><td>no <code>v=spf1</code> record</td><td class="mono mth-pts">0</td></tr>
           <tr><td><span class="idchip">DKIM</span></td><td>key found on a common selector</td><td class="mono mth-pts">25</td></tr>
-          <tr><td><span class="idchip">DKIM</span></td><td>no key on any queried selector</td><td class="mono mth-pts">0</td></tr>
+          <tr><td><span class="idchip">DKIM</span></td><td>no key on any of the 19 probed selectors (not proof that DKIM is absent)</td><td class="mono mth-pts">0</td></tr>
           <tr><td><span class="idchip">DMARC</span></td><td><code>p=reject</code></td><td class="mono mth-pts">25</td></tr>
           <tr><td><span class="idchip">DMARC</span></td><td><code>p=quarantine</code></td><td class="mono mth-pts">20</td></tr>
           <tr><td><span class="idchip">DMARC</span></td><td><code>p=none</code> (record present, monitoring only)</td><td class="mono mth-pts">10</td></tr>
@@ -407,17 +407,17 @@
 <section>
   <div class="wrap narrow">
     <div class="sec-head reveal"><span class="eyebrow">03 · Grade scale</span><h2>From A+ to F.</h2>
-      <p class="sub">The total maps to a single grade. The bands are fixed and part of the versioned Standard.</p></div>
+      <p class="sub">The total maps to a single grade. The bands are fixed and part of the versioned Standard. Tier names label score bands; they are not guarantees. Under the full grade, A+ needs SPF <code>-all</code>, a DKIM key found, DMARC at <code>quarantine</code> or <code>reject</code>, and MX; an A can include DMARC <code>p=none</code>.</p></div>
     <div class="mth-scroll reveal">
       <table class="mth-table">
         <thead><tr><th>Grade</th><th>Tier</th><th>Score</th><th>Meaning</th></tr></thead>
         <tbody>
-          <tr><td class="mono" style="color:var(--signal);font-weight:700">A+</td><td>Sovereign</td><td class="mono">95–100</td><td>the reference standard — fully armored</td></tr>
-          <tr><td class="mono" style="color:var(--signal);font-weight:700">A</td><td>Armored</td><td class="mono">85–94</td><td>protected against impersonation</td></tr>
-          <tr><td class="mono" style="color:var(--signal);font-weight:700">B</td><td>Guarded</td><td class="mono">70–84</td><td>meaningful protection, with gaps</td></tr>
-          <tr><td class="mono" style="color:var(--amber);font-weight:700">C</td><td>Partial</td><td class="mono">50–69</td><td>partial; impersonation is still viable</td></tr>
-          <tr><td class="mono" style="color:var(--noise);font-weight:700">D</td><td>Exposed</td><td class="mono">30–49</td><td>largely unprotected</td></tr>
-          <tr><td class="mono" style="color:var(--noise);font-weight:700">F</td><td>Open</td><td class="mono">0–29</td><td>no effective authentication</td></tr>
+          <tr><td class="mono" style="color:var(--signal);font-weight:700">A+</td><td>Sovereign</td><td class="mono">95–100</td><td>top band: every graded control at or near full marks</td></tr>
+          <tr><td class="mono" style="color:var(--signal);font-weight:700">A</td><td>Armored</td><td class="mono">85–94</td><td>strong published policies, with one or more controls short of full marks</td></tr>
+          <tr><td class="mono" style="color:var(--signal);font-weight:700">B</td><td>Guarded</td><td class="mono">70–84</td><td>published policies with clear gaps</td></tr>
+          <tr><td class="mono" style="color:var(--amber);font-weight:700">C</td><td>Partial</td><td class="mono">50–69</td><td>important controls missing or weak</td></tr>
+          <tr><td class="mono" style="color:var(--noise);font-weight:700">D</td><td>Exposed</td><td class="mono">30–49</td><td>most controls missing or weak</td></tr>
+          <tr><td class="mono" style="color:var(--noise);font-weight:700">F</td><td>Open</td><td class="mono">0–29</td><td>little or no published authentication</td></tr>
         </tbody>
       </table>
     </div>
@@ -426,9 +426,9 @@
 
 <section>
   <div class="wrap narrow">
-    <div class="sec-head reveal"><span class="eyebrow">04 · The two scores, reconciled</span><h2>Why the Observatory number differs.</h2>
-      <p class="sub">The <a class="ilink" href="/observatory/">Observatory</a> uses a faster pass that grades only the three controls readable exactly from DNS — <b>SPF, DMARC and MX</b> — omitting DKIM, then rescales the 75 available points to 100: <span class="mono">round(points ÷ 75 × 100)</span>.</p></div>
-    <div class="mth-note reveal"><b>They are not directly comparable.</b> A domain with perfect SPF, DMARC and MX but no discoverable DKIM scores <b>100 (A+)</b> in the Observatory, yet <b>75 (B)</b> in the full check. The Observatory number is a DKIM-agnostic index of the three exact controls; the full check is the complete grade. Each page states which it shows, and both share the same grade bands.</div>
+    <div class="sec-head reveal" id="index"><span class="eyebrow">04 · The two grades, reconciled</span><h2>Full grade and index grade.</h2>
+      <p class="sub">The <a class="ilink" href="/observatory/">Observatory</a>, its weekly record and the homepage registry show the <b>index grade</b>, a faster pass that grades only the three controls readable exactly from DNS — <b>SPF, DMARC and MX</b> — omitting DKIM, then rescales the 75 available points to 100: <span class="mono">round(points ÷ 75 × 100)</span>.</p></div>
+    <div class="mth-note reveal"><b>They are not directly comparable.</b> A domain with perfect SPF, DMARC and MX but no discoverable DKIM scores <b>100 (A+)</b> in the Observatory, yet <b>75 (B)</b> in the full check. The index grade covers three controls and leaves DKIM out; the full grade covers all four. Each page states which it shows. Both use the same bands, so the same letter can mean different evidence.</div>
     <p class="prose reveal" style="margin-top:1.6rem">This is a deliberate design choice: the Observatory measures many domains at scale without the DKIM selector guesswork that could produce false negatives, so its index stays exact and reproducible. The full check accepts the one bounded DKIM heuristic in exchange for completeness on a single domain.</p>
   </div>
 </section>
@@ -438,7 +438,8 @@
     <div class="sec-head reveal"><span class="eyebrow">05 · Scope</span><h2>What is deliberately out of scope.</h2>
       <p class="sub">A defensible grade is precise about its boundaries. The following are <em>not</em> part of the score — stated plainly so no grade is read as more than it is.</p></div>
     <dl class="mth-list reveal">
-        <div class="mth-item"><dt>DKIM completeness</dt><dd>DKIM is probed against 19 common selectors. A domain that signs on a custom selector can show DKIM as absent even when present — a false negative bounded to a single control. SPF, DMARC and MX are read directly and are exact.</dd></div>
+        <div class="mth-item"><dt>DKIM completeness</dt><dd>DKIM is probed against 19 common selectors. A key on any other selector is reported as not found and scores 0, which caps that domain's full grade at 75 (B) even if it signs every message. Not found is not absent. SPF, DMARC and MX are read directly.</dd></div>
+<div class="mth-item"><dt>Message mode</dt><dd>The message check is six English keyword rules. It does not read other languages, in Latin or any other script; such text gets no verdict. A match is a warning sign. No match is not a sign that a message is safe.</dd></div>
         <div class="mth-item"><dt>Key strength &amp; rotation</dt><dd>The presence of a DKIM key is scored, not its algorithm, bit length, or rotation hygiene.</dd></div>
         <div class="mth-item"><dt>SPF evaluation depth</dt><dd>The SPF qualifier is read from the published record. The 10-DNS-lookup limit, recursive <code>include:</code> resolution, and macro expansion are not evaluated.</dd></div>
         <div class="mth-item"><dt>DMARC enforcement in practice</dt><dd>The declared policy is read. Whether a given receiver honours it — and any <code>pct</code>, <code>sp</code>, or alignment-mode nuance — is out of scope.</dd></div>
