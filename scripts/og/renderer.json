@@ -1,0 +1,31 @@
+{
+  "playwright": "1.63.0",
+  "chromium": "158.0.8127.88",
+  "viewport": "1200x630@1x",
+  "fonts": [
+    {
+      "spec": "DejaVu Sans:style=Book",
+      "file": "DejaVuSans.ttf",
+      "fontversion": "155320",
+      "sha256": "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280"
+    },
+    {
+      "spec": "DejaVu Sans:style=Bold",
+      "file": "DejaVuSans-Bold.ttf",
+      "fontversion": "155320",
+      "sha256": "5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895"
+    },
+    {
+      "spec": "DejaVu Sans Mono:style=Book",
+      "file": "DejaVuSansMono.ttf",
+      "fontversion": "155320",
+      "sha256": "c805f9436dbc268644c1d9584f01a601a653e028e08fd74b9b949f6cf8304d88"
+    },
+    {
+      "spec": "DejaVu Sans Mono:style=Bold",
+      "file": "DejaVuSansMono-Bold.ttf",
+      "fontversion": "155320",
+      "sha256": "3a3c502eeff669a231549e80df9f7c49de109bafe303170409e905d0b31a38fe"
+    }
+  ]
+}

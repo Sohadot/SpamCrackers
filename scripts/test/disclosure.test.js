@@ -260,3 +260,252 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
   assert.match(std, /not that mail is actually signed/);
   assert.match(std, /not that they accept or filter mail/);
 });
+
+/* ---------- SC-08: social preview cards ---------- */
+{
+  const ROOT = path.join(__dirname, "../..");
+  const { cards } = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8"));
+  const gen = require("../og/generate.js");
+  const unesc = (s) => s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+  const meta = (src, attr, key) => {
+    const m = src.match(new RegExp(`<meta ${attr}="${key.replace(/[:.]/g, "\\$&")}" content="([^"]*)" />`));
+    return m ? unesc(m[1]) : null;
+  };
+  const pngSize = (file) => {
+    const b = fs.readFileSync(path.join(ROOT, file));
+    assert.equal(b.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", file + " is a PNG");
+    assert.equal(b.subarray(12, 16).toString("ascii"), "IHDR", file);
+    return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  };
+
+  test("SC-08: 15 cards, each a true 1200x630 PNG", () => {
+    assert.equal(cards.length, 15);
+    assert.equal(new Set(cards.map((c) => c.file)).size, 15);
+    for (const c of cards) assert.deepEqual(pngSize(c.file), [1200, 630], c.file);
+  });
+
+  test("SC-08: every page's og/twitter image is its card, with true size and matching alt text", () => {
+    const pages = execSyncList();
+    const covered = new Map();
+    for (const c of cards) for (const p of c.pages) covered.set(p, c);
+    for (const p of pages) {
+      const src = fs.readFileSync(path.join(ROOT, p), "utf8");
+      const img = meta(src, "property", "og:image");
+      if (!img) continue;
+      const c = covered.get(p);
+      assert.ok(c, p + " has an og:image but no card");
+      assert.equal(img, "https://spamcrackers.com/" + c.file, p);
+      assert.equal(meta(src, "name", "twitter:image"), img, p);
+      assert.equal(meta(src, "name", "twitter:card"), "summary_large_image", p);
+      assert.equal(meta(src, "property", "og:image:width"), "1200", p);
+      assert.equal(meta(src, "property", "og:image:height"), "630", p);
+      assert.equal(meta(src, "property", "og:image:alt"), c.alt, p);
+      assert.equal(meta(src, "name", "twitter:image:alt"), c.alt, p);
+      covered.delete(p);
+    }
+    assert.deepEqual([...covered.keys()], [], "every page named in cards.json exists and uses its card");
+  });
+  function execSyncList() {
+    const out = [];
+    (function walk(d) {
+      for (const e of fs.readdirSync(path.join(ROOT, d), { withFileTypes: true })) {
+        if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "scripts") continue;
+        const rel = d ? d + "/" + e.name : e.name;
+        if (e.isDirectory()) walk(rel); else if (e.name === "index.html") out.push(rel);
+      }
+    })("");
+    return out;
+  }
+
+  test("SC-08: card names match the page they preview (og:title)", () => {
+    for (const c of cards) {
+      if (c.kind === "brand") continue;
+      const src = fs.readFileSync(path.join(ROOT, c.pages[0]), "utf8");
+      const name = meta(src, "property", "og:title").split(" — ")[0].toLowerCase();
+      assert.ok((c.eyebrow + " " + c.title).toLowerCase().includes(name), `${c.file}: "${name}" not named on the card`);
+    }
+  });
+
+  test("SC-08: cards make no grade claim, and every number on them matches the published data", () => {
+    for (const c of cards) {
+      const text = [c.eyebrow, c.title, c.sub, c.chip, c.alt].join(" ");
+      assert.doesNotMatch(text.replace(/A\+ to F/g, ""), /\bA\+|\bSOVEREIGN\b|\bARMORED\b|\bgrade[sd]? (A|B|C|D|F)\b|\bscore[sd]? \d/i, c.file);
+    }
+    const model = JSON.parse(fs.readFileSync(path.join(ROOT, "intelligence/model.json"), "utf8"));
+    const per = {};
+    for (const t of model.techniques) per[t.pillar] = (per[t.pillar] || 0) + 1;
+    const patterns = JSON.parse(fs.readFileSync(path.join(ROOT, "intelligence/patterns.json"), "utf8"));
+    const evidence = JSON.parse(fs.readFileSync(path.join(ROOT, "intelligence/evidence.json"), "utf8"));
+    const decisions = JSON.parse(fs.readFileSync(path.join(ROOT, "decisions.json"), "utf8"));
+    const want = {
+      "intelligence/og/intelligence.png": `${model.pillars.length} pillars · ${model.techniques.length} techniques`,
+      "intelligence/og/techniques.png": `${model.pillars.length} pillars · searchable`,
+      "intelligence/og/patterns.png": `${patterns.patterns.length} patterns · CC BY 4.0`,
+      "intelligence/og/evidence.png": `${evidence.evidenceClasses.length} classes · ${evidence.confidenceTiers.length} tiers`,
+      "intelligence/og/governance.png": `v${model.version} · ${model.license}`,
+      "intelligence/og/decisions.png": `${decisions.decisions.length} decisions`,
+    };
+    for (const code of ["PHI", "BEC", "MAL", "SCM", "SPO"]) {
+      const c = cards.find((x) => x.chip.startsWith("Pillar " + code));
+      assert.ok(c, code);
+      assert.equal(c.chip, `Pillar ${code} · ${per[code]} techniques`);
+    }
+    for (const [file, chip] of Object.entries(want)) assert.equal(cards.find((c) => c.file === file).chip, chip, file);
+    assert.match(cards.find((c) => c.file === "intelligence/og/techniques.png").sub, new RegExp("^" + model.techniques.length + " techniques"));
+    assert.match(cards.find((c) => c.file === "intelligence/og/intelligence.png").sub, /six pillars/);
+    assert.equal(model.pillars.length, 6);
+  });
+
+  test("SC-08: the generator keeps text inside a safe area that survives platform crops, offline", () => {
+    const { W, H, SAFE } = gen;
+    assert.deepEqual([W, H], [1200, 630]);
+    assert.ok(SAFE.left >= 60 && W - SAFE.right >= 60, "side margins");
+    // X large cards crop to 2:1 (1200x600): 15 px top and bottom
+    assert.ok(SAFE.top >= 15 + 40 && H - SAFE.bottom >= 15 + 40, "vertical margins beyond the 2:1 crop");
+    for (const c of cards) {
+      const h = gen.html(c);
+      assert.doesNotMatch(h, /https?:\/\//, c.file + ": no network resources in the card");
+    }
+  });
+}
+
+/* ---------- SC-08: generator failure modes (validation before publication; atomic per PNG, not per set) ---------- */
+{
+  const os = require("node:os");
+  const crypto = require("node:crypto");
+  const gen = require("../og/generate.js");
+  const ROOT = path.join(__dirname, "../..");
+  const { cards } = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8"));
+  const recorded = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/renderer.json"), "utf8"));
+  const hash = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+
+  // A scratch "repository" holding copies of the 15 committed cards and renderer.json.
+  function scratch() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "og-root-"));
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "og-tmp-"));
+    for (const c of cards) {
+      fs.mkdirSync(path.dirname(path.join(root, c.file)), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, c.file), path.join(root, c.file));
+    }
+    fs.mkdirSync(path.join(root, "scripts/og"), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, "scripts/og/renderer.json"), path.join(root, "scripts/og/renderer.json"));
+    const snap = () => Object.fromEntries([...cards.map((c) => c.file), "scripts/og/renderer.json"].map((f) => [f, hash(path.join(root, f))]));
+    return { root, tmpBase, snap, done: () => { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(tmpBase, { recursive: true, force: true }); } };
+  }
+  // A fake renderer: returns the committed bytes (or other bytes) without a browser.
+  function fake({ env = recorded, bad = null, throwAt = null, alter = null } = {}) {
+    const r = { renders: 0, closed: 0 };
+    r.env = async () => env;
+    r.render = async (card) => {
+      r.renders++;
+      if (card.file === throwAt) throw new Error("renderer crashed");
+      let png = fs.readFileSync(path.join(ROOT, card.file));
+      if (card.file === alter) png = Buffer.concat([png, Buffer.from([0])]);
+      return { png, problems: card.file === bad ? [card.file + ': "x" outside the safe area'] : [] };
+    };
+    r.close = async () => { r.closed++; };
+    return r;
+  }
+
+  test("SC-08 generator: an invalid layout writes nothing and cleans up", async () => {
+    const s = scratch(), before = s.snap(), rd = fake({ bad: cards[7].file, alter: cards[0].file });
+    const r = await gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 1);
+    assert.match(r.problems[0], /outside the safe area/);
+    assert.deepEqual(s.snap(), before, "tracked cards and renderer.json unchanged");
+    assert.equal(rd.renders, cards.length, "every card is validated before deciding");
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), [], "temporary directory removed");
+    s.done();
+  });
+
+  test("SC-08 generator: a render error writes nothing and still closes the browser", async () => {
+    const s = scratch(), before = s.snap(), rd = fake({ throwAt: cards[3].file });
+    await assert.rejects(gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase }), /renderer crashed/);
+    assert.deepEqual(s.snap(), before);
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08 generator --check: byte comparison, nonzero on mismatch, never writes", async () => {
+    const s = scratch(), before = s.snap();
+    let r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake(), recorded, tmpBase: s.tmpBase });
+    assert.deepEqual([r.code, r.mismatches], [0, []]);
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake({ alter: cards[3].file }), recorded, tmpBase: s.tmpBase });
+    assert.deepEqual([r.code, r.mismatches], [1, [cards[3].file]]);
+    fs.rmSync(path.join(s.root, cards[5].file));
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake(), recorded, tmpBase: s.tmpBase });
+    assert.deepEqual([r.code, r.mismatches], [1, [cards[5].file]], "a missing committed card is a mismatch");
+    fs.copyFileSync(path.join(ROOT, cards[5].file), path.join(s.root, cards[5].file));
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: fake({ bad: cards[2].file }), recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 1, "an invalid layout fails the check");
+    const otherEnv = { ...recorded, chromium: "0.0.0" }, rd = fake({ env: otherEnv });
+    r = await gen.run({ mode: "check", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 2, "a different renderer is reported, not compared");
+    assert.equal(rd.renders, 0);
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(s.snap(), before, "check mode wrote nothing");
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08 generator: a valid run replaces every card and records the renderer", async () => {
+    const s = scratch(), env = { ...recorded, chromium: "test" };
+    const r = await gen.run({ mode: "write", root: s.root, cards, renderer: fake({ env, alter: cards[1].file }), recorded, tmpBase: s.tmpBase });
+    assert.equal(r.code, 0);
+    assert.equal(hash(path.join(s.root, cards[1].file)) === hash(path.join(ROOT, cards[1].file)), false, "replaced");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.root, "scripts/og/renderer.json"), "utf8")), env);
+    const leftovers = []; (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (p.endsWith(".part")) leftovers.push(p); } })(s.root);
+    assert.deepEqual(leftovers, []);
+    s.done();
+  });
+
+  test("SC-08 generator: a publication I/O failure removes its .part and does not record the renderer", async () => {
+    const s = scratch(), before = s.snap(), k = 4;
+    const blocked = path.join(s.root, cards[k].file);    // a non-empty directory where a PNG should go: rename fails
+    fs.rmSync(blocked); fs.mkdirSync(blocked); fs.writeFileSync(path.join(blocked, "keep"), "x");
+    const rd = fake({ env: { ...recorded, chromium: "test" } });
+    await assert.rejects(gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase }),
+      new RegExp("publishing " + cards[k].file.replace(/[.\/]/g, "\\$&") + " failed; cards before it may already be replaced \\(no rollback\\)"));
+    assert.equal(fs.existsSync(blocked + ".part"), false, ".part removed on a handled failure");
+    assert.equal(hash(path.join(s.root, "scripts/og/renderer.json")), before["scripts/og/renderer.json"], "renderer.json not rewritten");
+    for (const c of cards.slice(k + 1)) assert.equal(hash(path.join(s.root, c.file)), before[c.file], "cards after the failure untouched");
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08 generator: an unidentifiable font fails closed and writes nothing", async () => {
+    assert.throws(() => gen.fontRecord("DejaVu Sans:style=Book", () => { throw new Error("fc-match: not found"); }),
+      /cannot identify font "DejaVu Sans:style=Book".*refusing/);
+    assert.throws(() => gen.fontRecord("DejaVu Sans:style=Book", (cmd) => (cmd === "fc-match" ? "/x/DejaVuSans.ttf" : "")),
+      /no font file or version/);
+    // fontRecord's second parameter is the exec function: never pass it to .map directly (the index would become exec)
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, "scripts/og/generate.js"), "utf8"), /\.map\(fontRecord\)/);
+    const s = scratch(), before = s.snap(), rd = fake();
+    rd.env = async () => gen.fontRecord("DejaVu Sans:style=Book", () => { throw new Error("fc-match: not found"); });
+    await assert.rejects(gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase }), /refusing/);
+    assert.equal(rd.renders, 0);
+    assert.deepEqual(s.snap(), before);
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08: the committed renderer record names exact versions and font hashes", () => {
+    assert.match(recorded.playwright, /^\d+\.\d+\.\d+$/);
+    assert.match(recorded.chromium, /^\d+(\.\d+){3}$/);
+    assert.equal(recorded.viewport, "1200x630@1x");
+    assert.deepEqual(recorded.fonts.map((f) => f.spec), ["DejaVu Sans:style=Book", "DejaVu Sans:style=Bold", "DejaVu Sans Mono:style=Book", "DejaVu Sans Mono:style=Bold"]);
+    for (const f of recorded.fonts) { assert.match(f.sha256, /^[0-9a-f]{64}$/); assert.match(f.fontversion, /^\d+$/); }
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8"))._comment;
+    assert.match(manifest, /scripts\/test\/disclosure\.test\.js/);
+    assert.doesNotMatch(manifest, /og\.test\.js/);
+  });
+
+  test("SC-08: cards carry no unsupported superlatives (BEC line is neutral)", () => {
+    for (const c of cards) assert.doesNotMatch([c.title, c.sub, c.chip, c.alt].join(" "), /costliest|\bmost\b|\bbest\b|\bworst\b|guarantee|\bno malware\b/i, c.file);
+    assert.equal(cards.find((c) => c.file === "intelligence/og/bec.png").sub, "Payment diversion and impersonation.");
+  });
+}
