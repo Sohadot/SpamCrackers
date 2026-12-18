@@ -274,7 +274,7 @@ test("NODATA on some DKIM selectors with a key on another -> key found", () => {
 
 test("index.html ends both DNS paths in an explicit non-verdict on unexpected errors", () => {
   const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
-  assert.match(html, /\}\)\.catch\(function\(\)\{\s*\/\/ Any unexpected processing error[\s\S]{0,200}renderNoVerdict\(d, \{state:"incomplete"/);
+  assert.match(html, /\}\)\.catch\(function\(\)\{\s*if\(stale\(\)\) return;\s*\/\/ Any unexpected processing error[\s\S]{0,200}renderNoVerdict\(d, \{state:"incomplete"/);
   assert.match(html, /try\{ return liteScore\(r\); \}catch\(_\)\{ return null; \}/);
 });
 
@@ -365,4 +365,76 @@ test("Observatory page: every live path goes through the shared, tested grade", 
   // fromLive and runAdhoc both use lite(); no other DNS consumer on the page
   assert.equal((page.match(/dohQuery\(/g) || []).length, 2); // definition + the one call in lite()
   assert.equal((page.match(/\blite\(d\)/g) || []).length, 3); // definition + fromLive + runAdhoc
+});
+
+/* ---------- shared hardening: answers bound to their question ---------- */
+
+const Qs = (name, type) => ({ Question: [{ name, type }] });
+
+test("checkAnswer: a consistent answer passes unchanged (case and trailing dot ignored)", () => {
+  const j = { Status: 0, ...Qs("Example.COM.", 16), Answer: [{ type: 16, data: "v=spf1 -all" }] };
+  assert.equal(T.checkAnswer(j, "example.com", "TXT"), j);
+  const noQ = { Status: 0, Answer: [] };
+  assert.equal(T.checkAnswer(noQ, "example.com", "TXT"), noQ); // Question absent: allowed, as in the weekly pipeline
+  assert.equal(T.checkAnswer(null, "example.com", "TXT"), null); // transport failure stays null
+});
+
+test("checkAnswer: an answer for another name or type is unusable evidence", () => {
+  const good = { Status: 0, Answer: [{ type: 16, data: "v=spf1 -all" }] };
+  for (const [q, label] of [[Qs("evil.example.", 16), "name"], [Qs("example.com.", 15), "type"],
+    [{ Question: {} }, "not an array"], [{ Question: [] }, "empty"], [{ Question: [null] }, "null entry"]]) {
+    const c = T.checkAnswer({ ...good, ...q }, "example.com", "TXT");
+    assert.equal(T.dnsOutcome(c), "error", label);
+    assert.deepEqual(T.answers(c, 16), [], label);
+  }
+  const a = T.assessEvidence({ root: T.checkAnswer({ ...good, ...Qs("evil.example.", 16) }, "example.com", "TXT"),
+    dmarc: { Status: 3 }, mx: { Status: 0 } });
+  assert.equal(a.state, "incomplete");
+  assert.match(a.reason, /answer for a different question/);
+});
+
+test("checkAnswer: NXDOMAIN carrying records of the queried type is rejected; other sections are not", () => {
+  const bad = T.checkAnswer({ Status: 3, Answer: [{ type: 16, data: "v=spf1 -all" }] }, "example.com", "TXT");
+  assert.equal(T.dnsOutcome(bad), "error");
+  assert.equal(T.assessEvidence({ root: bad, dmarc: { Status: 3 }, mx: { Status: 3 } }).state, "incomplete");
+  // a CNAME chain ending in NXDOMAIN is a real NXDOMAIN
+  const cname = { Status: 3, Answer: [{ type: 5, data: "gone.example." }] };
+  assert.equal(T.dnsOutcome(T.checkAnswer(cname, "example.com", "TXT")), "nxdomain");
+});
+
+test("checkAnswer agrees with the weekly pipeline's classify() on what is unusable", () => {
+  const obsCore = require("../observatory-core.js");
+  const cases = [
+    { Status: 0, ...Qs("a.example.", 16), Answer: [{ type: 16, data: "x" }] },
+    { Status: 0, ...Qs("b.example.", 16), Answer: [{ type: 16, data: "x" }] },
+    { Status: 0, ...Qs("a.example.", 15) },
+    { Status: 0, Question: {} },
+    { Status: 3, ...Qs("a.example.", 16) },
+    { Status: 3, ...Qs("a.example.", 16), Answer: [{ type: 16, data: "x" }] },
+    { Status: 3, ...Qs("a.example.", 16), Answer: [{ type: 5, data: "c.example." }] },
+    { Status: 0 },
+  ];
+  for (const j of cases) {
+    let server = "ok";
+    try { obsCore.classify("a.example", "TXT", { statusCode: 200, body: JSON.stringify(j) }); }
+    catch (e) { server = "rejected"; }
+    const browser = T.dnsOutcome(T.checkAnswer(j, "a.example", "TXT")) === "error" ? "rejected" : "ok";
+    assert.equal(browser, server, JSON.stringify(j));
+  }
+});
+
+test("pages: every DoH answer is bound to its question, and only the latest run may draw", () => {
+  const home = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  const obsPage = fs.readFileSync(path.join(__dirname, "../../observatory/index.html"), "utf8");
+  for (const [label, page] of [["home", home], ["observatory", obsPage]]) {
+    assert.equal((page.match(/https:\/\/dns\.google\/resolve\?name=/g) || []).length, 1, label + ": one DoH call site");
+    assert.match(page, /\.then\(function\(j\)\{ return SCTool\.checkAnswer\(j, name, type\); \}\)/, label);
+  }
+  // homepage lab: animation and domain lookups carry a run ticket
+  assert.match(home, /var my=\+\+runSeq;/);
+  assert.match(home, /if\(my!==runSeq\)\{ clearInterval\(iv\); return; \}/);
+  assert.equal((home.match(/if\(stale\(\)\) return;/g) || []).length, 2);
+  // Observatory ad hoc box
+  assert.match(obsPage, /var my=\+\+adhocSeq;/);
+  assert.equal((obsPage.match(/if\(my!==adhocSeq\) return;/g) || []).length, 2);
 });

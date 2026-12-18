@@ -538,7 +538,8 @@
   function colorFor(g){ return (g==="C")?"var(--amber)":((g==="D"||g==="F")?"var(--noise)":"var(--signal)"); }
   function dohQuery(name,type){
     return fetch("https://dns.google/resolve?name="+encodeURIComponent(name)+"&type="+type,{headers:{accept:"application/dns-json"}})
-      .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); });
+      .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); })
+      .then(function(j){ return SCTool.checkAnswer(j, name, type); });
   }
   // Live grade for one domain. Every lookup failure is kept as null evidence
   // and judged by SCTool.liteAssess: a grade only when DNS answered all three
@@ -628,12 +629,15 @@
 
   // ad-hoc check
   var q=document.getElementById("obs-q"), adhoc=document.getElementById("obs-adhoc");
+  var adhocSeq=0; // only the latest check may draw; a slower earlier answer is dropped
   function runAdhoc(){
+    var my=++adhocSeq;
     var n=SCTool.normalizeDomain(q.value);
     if(!n.ok){ adhoc.innerHTML='<div class="obs-banner" style="border-style:solid;color:var(--noise)"></div>'; adhoc.firstChild.textContent=n.reason; return; }
     var d=n.domain;
     adhoc.innerHTML='<div class="obs-card" style="border:1px solid var(--line-strong);border-radius:8px"><div class="obs-top"><span class="obs-dom mono">'+d+'</span><span class="obs-grade mono">···</span></div><div class="obs-dmarc mono">checking…</div></div>';
     lite(d).then(function(res){
+      if(my!==adhocSeq) return;
       if(res.state!=="complete"){
         var label={nxdomain:"Domain not found",incomplete:"No grade — incomplete DNS answer",unavailable:"No grade — DNS unavailable"}[res.state]||"No grade";
         adhoc.innerHTML='<div class="obs-banner" style="border-style:solid"><b></b> <span></span> <a class="ilink" href="/?scan='+encodeURIComponent(d)+'">Run the full check →</a></div>';
@@ -643,6 +647,7 @@
       var m=grade(res.score);
       adhoc.innerHTML='<a class="obs-card" href="/?scan='+encodeURIComponent(d)+'" style="border:1px solid '+m.c+';border-radius:8px"><div class="obs-top"><span class="obs-dom mono">'+d+'</span><span class="obs-grade mono" style="color:'+m.c+'">'+m.g+'</span></div><div class="obs-dmarc mono">DMARC '+res.dmarc+' · full report →</div></a>';
     }).catch(function(){
+      if(my!==adhocSeq) return;
       adhoc.innerHTML='<div class="obs-banner" style="border-style:solid">Couldn\'t reach DNS right now — try again, or run the <a class="ilink" href="/?scan='+encodeURIComponent(d)+'">full check</a>.</div>';
     });
   }

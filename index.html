@@ -987,8 +987,12 @@
     requestAnimationFrame(function(){ fill.style.width = res.score + "%"; });
   }
 
+  // Each run in the lab takes a ticket; only the latest run may draw. A slower,
+  // earlier lookup or animation that finishes late is dropped, never shown.
+  var runSeq=0;
   function crackAnimation(text, done){
-    if(reduce){ done(); return; }
+    var my=++runSeq;
+    if(reduce){ done(my); return; }
     var idle = document.createElement("pre");
     idle.className="cracking";
     out.innerHTML=""; out.appendChild(idle);
@@ -1001,15 +1005,17 @@
         if(Math.random() < i/steps) s += sample[c];
         else s += glyphs[(Math.random()*glyphs.length)|0];
       }
+      if(my!==runSeq){ clearInterval(iv); return; }
       idle.textContent = "cracking…\n"+s;
       i++;
-      if(i>steps){ clearInterval(iv); done(); }
+      if(i>steps){ clearInterval(iv); done(my); }
     }, 55);
   }
 
   document.getElementById("run").addEventListener("click", function(){
     var res = analyze(msg.value);
     if(!res){
+      runSeq++;
       out.innerHTML = '<div class="lab-idle">no message to crack <span class="blink">▍</span><br><span style="color:var(--ink-dim)">paste something or load a sample first.</span></div>';
       return;
     }
@@ -1032,7 +1038,8 @@
 
   function dohQuery(name, type){
     return fetch("https://dns.google/resolve?name="+encodeURIComponent(name)+"&type="+type, {headers:{accept:"application/dns-json"}})
-      .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); });
+      .then(function(r){ if(!r.ok) throw new Error("dns "+r.status); return r.json(); })
+      .then(function(j){ return SCTool.checkAnswer(j, name, type); });
   }
   var txtRecords = SCTool.txtRecords;
   function ck(k,st,pts,record,detail,fix){ return {k:k,st:st,pts:pts,record:record,detail:detail,fix:fix}; }
@@ -1199,7 +1206,8 @@
     try{ history.replaceState(null,"","#scan="+encodeURIComponent(d)); }catch(_){}
   }
 
-  function doDomainChecks(d){
+  function doDomainChecks(d, my){
+    function stale(){ return my!==runSeq; }
     out.innerHTML='<div class="lab-idle">resolving DNS for <span style="color:var(--signal)">'+escapeHtml(d)+'</span> <span class="blink">▍</span></div>';
     // Every lookup resolves: a transport failure becomes null, never a guess.
     function q(name,type){ return dohQuery(name,type).catch(function(){ return null; }); }
@@ -1209,6 +1217,7 @@
       q(d,"MX"),
       Promise.all(DKIM_SELECTORS.map(function(sel){ return q(sel+"._domainkey."+d,"TXT"); }))
     ]).then(function(r){
+      if(stale()) return;
       var ev={root:r[0], dmarc:r[1], mx:r[2], dkim:r[3]};
       var a=SCTool.assessEvidence(ev);
       if(a.state!=="complete"){ renderNoVerdict(d,a); return; }
@@ -1216,6 +1225,7 @@
       var dkimHit=SCTool.findDkim(r[3], DKIM_SELECTORS);
       renderDomain(d, buildDomainResult(txtRecords(r[0]), txtRecords(r[1]), mx, dkimHit));
     }).catch(function(){
+      if(stale()) return;
       // Any unexpected processing error ends in an explicit non-verdict,
       // replacing whatever was on screen (no stale grade).
       renderNoVerdict(d, {state:"incomplete", reason:"The answers could not be processed, so no grade is given."});
@@ -1224,10 +1234,10 @@
 
   function runDomain(){
     var n = SCTool.normalizeDomain(domainInput.value);
-    if(!n.ok){ out.innerHTML='<div class="lab-err">✕ '+escapeHtml(n.reason)+'</div>'; return; }
+    if(!n.ok){ runSeq++; out.innerHTML='<div class="lab-err">✕ '+escapeHtml(n.reason)+'</div>'; return; }
     var d = n.domain;
     domainInput.value = d;
-    crackAnimation(d, function(){ doDomainChecks(d); });
+    crackAnimation(d, function(my){ doDomainChecks(d, my); });
   }
 
   document.getElementById("rundomain").addEventListener("click", runDomain);
