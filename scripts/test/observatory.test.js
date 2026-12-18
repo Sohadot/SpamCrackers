@@ -254,6 +254,45 @@ for (const [label, zone] of aborts) {
   });
 }
 
+// Root existence (GM Dec 18): a cohort domain that does not exist, or whose
+// TXT and MX answers disagree about existing, fails closed before any write.
+const existenceAborts = [
+  ["domain gone (TXT and MX NXDOMAIN)", { "x.com TXT": [3, null], "x.com MX": [3, null] }, "nxdomain"],
+  ["root TXT NXDOMAIN, MX answered", { "google.com TXT": [3, null] }, "contradictory"],
+  ["root TXT NXDOMAIN, MX NODATA", { "google.com TXT": [3, null], "google.com MX": [0, null] }, "contradictory"],
+  ["root TXT answered, MX NXDOMAIN", { "stripe.com MX": [3, null] }, "contradictory"],
+];
+for (const [label, zone, kind] of existenceAborts) {
+  test(`existence abort: ${label} -> ${kind}, no file created, changed or left behind`, async () => {
+    const dir = sandbox();
+    const before = snapshot(dir);
+    const r = await run(runOpts(dir, zoneTransport(zone, healthy)));
+    assert.equal(r.ok, false);
+    assert.equal(r.failed.length, 1);
+    assert.equal(r.failed[0].kind, kind);
+    assert.match(r.failed[0].message, kind === "nxdomain" ? /does not exist/ : /disagrees/);
+    assert.deepEqual(r.wrote, []);
+    assert.deepEqual(snapshot(dir), before); // latest, history, evidence, catalog byte-identical; no new files
+    fs.rmSync(dir, { recursive: true });
+  });
+}
+
+test("existence: measure() refuses a nonexistent domain instead of scoring it F", async () => {
+  await assert.rejects(core.measure("gone.example", opts(zoneTransport({}, null))),
+    (e) => e instanceof core.MeasurementError && e.kind === "nxdomain");
+});
+
+test("existence positive control: absent DMARC and MX on an existing domain still publish", async () => {
+  const dir = sandbox();
+  const r = await run(runOpts(dir, zoneTransport({ "_dmarc.x.com TXT": [3, null], "x.com MX": [0, null] }, healthy)));
+  assert.equal(r.ok, true);
+  const x = JSON.parse(fs.readFileSync(path.join(dir, "observatory/latest.json"), "utf8")).domains.find((d) => d.domain === "x.com");
+  assert.equal(x.dmarc, "none"); assert.equal(x.mx, false);
+  assert.equal(x.evidence.queries.dmarc.rcode, "NXDOMAIN"); assert.equal(x.evidence.queries.mx.rcode, "NOERROR");
+  assert.equal(x.score, core.derive(x.evidence).score); // rubric unchanged
+  fs.rmSync(dir, { recursive: true });
+});
+
 test("abort: an unreadable catalog.json fails before anything is written", async () => {
   const dir = sandbox();
   fs.writeFileSync(path.join(dir, "catalog.json"), "{broken");
