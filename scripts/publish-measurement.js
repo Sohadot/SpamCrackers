@@ -6,11 +6,21 @@
  * passed, with a GitHub App installation token (GH_TOKEN). It never pushes to
  * the base branch. Instead it:
  *
- *  0. reconciles first: if a PR from any attempt of this workflow run is
- *     already merged into the base, it stops ("already published": a rerun
- *     never publishes a second record for the same run); if one is still
- *     open, or the branch name it would use already exists, it stops without
- *     touching anything (fail closed; no force push, no branch deletion);
+ *  0. reconciles first, read-only, over the repository's COMPLETE PR list
+ *     (paginated to the end; an unreadable or over-long list stops it):
+ *     - a PR of this run (either naming) that is open -> stop, untouched;
+ *     - one that is merged -> "already published" ONLY if GitHub confirms all
+ *       of: same repository for head and base, the expected base branch,
+ *       authored by this App's bot identity, merged with a merge commit that
+ *       the base branch contains, and the dated snapshot + evidence present
+ *       and consistent at that merge commit and at the base tip. Anything
+ *       less is "conflicting evidence" -> stop. Either way nothing is written;
+ *     - closed without merging -> kept as evidence; this attempt proceeds;
+ *     - its own branch name already existing -> stop;
+ *     It repeats the inventory after pushing and before opening the PR.
+ *     Runs are serialized by the workflow's concurrency group (one
+ *     observatory run, including re-run attempts, at a time); this scan is
+ *     a check, not an atomic reservation;
  *  1. commits the measurement to observatory/<date>-<run id>-<run attempt>
  *     (unique per attempt, so a rerun never collides with an earlier
  *     attempt's branch) and opens a PR that records the run, attempt and date;
@@ -43,6 +53,7 @@ async function publish(env, deps, limits = {}) {
   const L = { interval: 15000, checksTimeout: 20 * 60000, readyTimeout: 5 * 60000, pagesTimeout: 10 * 60000, liveTimeout: 10 * 60000, maxUpdates: 3, ...limits };
   const { gh, git, fetchBytes, sleep, log, readFile, now } = deps;
   const R = env.GITHUB_REPOSITORY;
+  const OWNER = String(R).split("/")[0];
   const base = env.PUBLISH_BASE || "main";
   const production = base === (env.DEFAULT_BRANCH || "main");
   const json = (args) => JSON.parse(gh(args));
@@ -55,32 +66,101 @@ async function publish(env, deps, limits = {}) {
   const runId = String(env.GITHUB_RUN_ID || ""), attempt = String(env.GITHUB_RUN_ATTEMPT || "");
   if (!/^\d+$/.test(runId) || !/^[1-9]\d*$/.test(attempt))
     throw new PublishError(`NOT published: GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT missing or malformed (${JSON.stringify(runId)}, ${JSON.stringify(attempt)})`);
+  const bot = String(env.BOT_NAME || "");
+  if (!/^[a-z0-9][a-z0-9-]*\[bot\]$/.test(bot))
+    throw new PublishError(`NOT published: the App bot identity (BOT_NAME from the token step) is missing or malformed (${JSON.stringify(bot)})`);
   const branch = `observatory/${D}-${runId}-${attempt}`;
   const title = `Observatory: weekly measurement ${D}`;
 
-  // Reconcile with earlier attempts of this same run before creating anything.
-  // Branches of this run: observatory/<any date>-<run id>(-<attempt>)? (the
-  // un-suffixed form is the pre-attempt naming, still recognised here).
-  const ofThisRun = new RegExp(`^observatory/\\d{4}-\\d{2}-\\d{2}-${runId}(?:-\\d+)?$`);
-  const prior = json([`repos/${R}/pulls?state=all&base=${encodeURIComponent(base)}&sort=created&direction=desc&per_page=100`])
-    .filter((p) => p.head && ofThisRun.test(p.head.ref));
-  const done = prior.find((p) => p.merged_at);
-  if (done) throw new PublishError(`NOT published (already published): run ${runId} was already published to ${base} by PR #${done.number} (${done.head.ref}, merge ${done.merge_commit_sha}); attempt ${attempt}'s fresh measurement was discarded. Dispatch a new run to publish a new measurement.`);
-  const open = prior.find((p) => p.state === "open");
-  if (open) throw new PublishError(`NOT published: PR #${open.number} (${open.head.ref}) from another attempt of run ${runId} is still open; left untouched. Resolve it before retrying.`);
-  for (const p of prior) log(`Earlier attempt of run ${runId}: PR #${p.number} (${p.head.ref}) closed without merging; kept as evidence.`);
-  const existing = json([`repos/${R}/git/matching-refs/heads/${branch}`]).filter((r) => r.ref === `refs/heads/${branch}`);
+  // ---- reconciliation (read-only) ----
+  // Branches of this run: observatory/<date>-<run id>(-<attempt>)? (the
+  // un-suffixed form is the pre-attempt naming, e.g. PR #59).
+  const ofThisRun = new RegExp(`^observatory/(\\d{4}-\\d{2}-\\d{2})-${runId}(?:-\\d+)?$`);
+  const MAX_PAGES = L.maxInventoryPages || 20;
+  const inventory = () => {
+    const all = [];
+    for (let page = 1; ; page++) {
+      if (page > MAX_PAGES) throw new PublishError(`NOT published: PR inventory incomplete (more than ${MAX_PAGES * 100} PRs); cannot prove this run was not already published`);
+      let list;
+      try { list = JSON.parse(gh([`repos/${R}/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`])); }
+      catch (e) { throw new PublishError(`NOT published: PR inventory unreadable (page ${page}: ${String(e.message).split("\n")[0]}); nothing written`); }
+      if (!Array.isArray(list) || list.some((p) => !p || typeof p.number !== "number" || !p.head || typeof p.head.ref !== "string"))
+        throw new PublishError(`NOT published: PR inventory page ${page} is malformed; nothing written`);
+      all.push(...list);
+      if (list.length < 100) return all.filter((p) => ofThisRun.test(p.head.ref));
+    }
+  };
+  const readJson = (path, ref) => { try { return JSON.parse(Buffer.from(gh([`repos/${R}/contents/${path}?ref=${ref}`], { raw: true })).toString("utf8")); } catch { return null; } };
+  // Every condition must hold for "already published"; returns the problems found.
+  const verifyPublished = (p) => {
+    const bad = [];
+    let full;
+    try { full = json([`repos/${R}/pulls/${p.number}`]); } catch (e) { return [`PR #${p.number} could not be re-read (${String(e.message).split("\n")[0]})`]; }
+    const pd = (ofThisRun.exec(full.head && full.head.ref || "") || [])[1];
+    if (!full.merged || !full.merge_commit_sha) bad.push(`PR #${p.number} is not confirmed merged with a merge commit`);
+    if (!full.base || !full.base.repo || full.base.repo.full_name !== R) bad.push(`PR #${p.number} base repository is not ${R}`);
+    if (!full.head || !full.head.repo || full.head.repo.full_name !== R) bad.push(`PR #${p.number} head repository is not ${R}`);
+    if (!full.base || full.base.ref !== base) bad.push(`PR #${p.number} merged into ${full.base && full.base.ref}, not ${base}`);
+    if (!full.user || full.user.login !== bot || full.user.type !== "Bot") bad.push(`PR #${p.number} was authored by ${full.user && full.user.login}, not ${bot}`);
+    if (bad.length) return bad;
+    const ms = full.merge_commit_sha;
+    let cmp = null;
+    try { cmp = json([`repos/${R}/compare/${ms}...${base}`]); } catch (e) { bad.push(`reachability of ${ms} from ${base} unreadable`); }
+    if (cmp && !["ahead", "identical"].includes(cmp.status)) bad.push(`${base} does not contain merge commit ${ms} (compare: ${cmp.status})`);
+    for (const ref of [ms, base]) for (const kind of ["history", "evidence"]) {
+      const j = readJson(`observatory/${kind}/${pd}.json`, ref);
+      if (!j || j.measuredDate !== pd) bad.push(`observatory/${kind}/${pd}.json missing or inconsistent at ${ref === ms ? "merge " + ms : base}`);
+    }
+    return bad;
+  };
+  const reconcile = (stage) => {
+    const prior = inventory();
+    const open = prior.find((p) => p.state === "open");
+    if (open) throw new PublishError(`NOT published: PR #${open.number} (${open.head.ref}) from run ${runId} is open (${stage}); left untouched. Resolve it before retrying.`);
+    const merged = prior.filter((p) => p.merged_at);
+    for (const p of merged) {
+      const bad = verifyPublished(p);
+      if (!bad.length) throw new PublishError(`NOT published (already published): run ${runId} was already published to ${base} by PR #${p.number} (${p.head.ref}, merge ${p.merge_commit_sha}), verified by authorship, destination, merge reachability and committed record; attempt ${attempt}'s fresh measurement was discarded. Dispatch a new run to publish a new measurement.`);
+      throw new PublishError(`NOT published (conflicting evidence): PR #${p.number} (${p.head.ref}) of run ${runId} is marked merged but could not be verified as this run's publication: ${bad.join("; ")}. Nothing written; needs human review.`);
+    }
+    return prior;
+  };
+  for (const p of reconcile("before publishing")) log(`Earlier attempt of run ${runId}: PR #${p.number} (${p.head.ref}) closed without merging; kept as evidence.`);
+  let existing;
+  try { existing = json([`repos/${R}/git/matching-refs/heads/${branch}`]); }
+  catch (e) { throw new PublishError(`NOT published: could not check whether ${branch} exists (${String(e.message).split("\n")[0]}); nothing written`); }
+  if (!Array.isArray(existing)) throw new PublishError(`NOT published: branch lookup for ${branch} is malformed; nothing written`);
+  existing = existing.filter((r) => r.ref === `refs/heads/${branch}`);
   if (existing.length) throw new PublishError(`NOT published: branch ${branch} already exists (at ${existing[0].object && existing[0].object.sha}); not overwriting it.`);
 
   git(["checkout", "-b", branch]);
   git(["add", "--", ...PATHS]);
-  git(["-c", `user.name=${env.BOT_NAME || "spamcrackers-observatory[bot]"}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`,
+  git(["-c", `user.name=${bot}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`,
     "commit", "-m", title]);
   try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
-  catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${e.message.split("\n")[0]}); no PR opened, nothing overwritten.`); }
+  catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${String(e.message).split("\n")[0]}); no PR opened, nothing overwritten.`); }
   let head = git(["rev-parse", "HEAD"]).trim();
-  const pr = json(["-X", "POST", `repos/${R}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${base}`,
-    "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nRun ${runId}, attempt ${attempt}, measured ${D}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
+  // the inventory may have changed while we measured and pushed: check again
+  // (the pushed branch is left in place as evidence; it is never deleted)
+  reconcile(`after pushing ${branch}, before opening a PR`);
+
+  let pr;
+  try {
+    pr = json(["-X", "POST", `repos/${R}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${base}`,
+      "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nRun ${runId}, attempt ${attempt}, base ${base}, measured ${D}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
+    if (typeof pr !== "number") throw new Error("response has no PR number");
+  } catch (e) {
+    // the create may or may not have happened: find out before saying anything
+    let found;
+    try { found = json([`repos/${R}/pulls?state=all&head=${encodeURIComponent(`${OWNER}:${branch}`)}&per_page=100`]); }
+    catch (e2) { throw new PublishError(`NOT published: opening the PR failed (${String(e.message).split("\n")[0]}) and whether one exists for ${branch} is UNKNOWN (${String(e2.message).split("\n")[0]}); needs human review.`); }
+    const mine = (Array.isArray(found) ? found : []).filter((p) => p.head && p.head.ref === branch);
+    if (!mine.length) throw new PublishError(`NOT published: opening the PR failed (${String(e.message).split("\n")[0]}); verified that no PR exists for ${branch}. Branch kept.`);
+    for (const p of mine) if (p.state === "open" && !p.merged_at) {
+      try { gh(["-X", "PATCH", `repos/${R}/pulls/${p.number}`, "-f", "state=closed"]); } catch (e3) { log(`warning: could not close PR #${p.number}: ${e3.message}`); }
+    }
+    throw new PublishError(`NOT published: opening the PR reported an error (${String(e.message).split("\n")[0]}) but PR ${mine.map((p) => "#" + p.number).join(", ")} exists for ${branch}; closed it unmerged. Needs human review.`);
+  }
   log(`Opened PR #${pr} (${branch} -> ${base}) at ${head}`);
 
   // A result only counts if GitHub Actions produced it for this exact SHA. A
@@ -121,6 +201,7 @@ async function publish(env, deps, limits = {}) {
       const st = pull.mergeable_state;
       if (pull.state !== "open") throw new PublishError(`PR is ${pull.state}, not open`);
       if (pull.head.sha !== sha) throw new PublishError(`PR head moved from ${sha} to ${pull.head.sha} outside this job`);
+      if (!pull.base || pull.base.ref !== base) throw new PublishError(`PR base was changed to ${pull.base.ref}, not ${base}`);
       if (pull.draft) throw new PublishError("PR is a draft");
       if (st === "dirty") throw new PublishError("PR conflicts with the base branch");
       if (st === "behind") return "behind";
@@ -162,10 +243,18 @@ async function publish(env, deps, limits = {}) {
     if (!m.merged || !m.sha) throw new PublishError(`merge refused: ${m.message || "unknown"}`);
     mergeSha = m.sha;
   } catch (e) {
-    // close first; the explanatory comment is best-effort and independent
+    // Before claiming anything, read the PR's actual state: an error during or
+    // after the merge request does not prove the merge did not happen.
+    let now_;
+    try { now_ = json([`repos/${R}/pulls/${pr}`]); } catch (readErr) { now_ = null; }
+    if (now_ && now_.merged === true)
+      throw new PublishError(`merge outcome reconciled after an error (${e.message}): PR #${pr} IS merged as ${now_.merge_commit_sha}; deployment NOT confirmed. Needs human review.`);
+    if (!now_ || typeof now_.merged !== "boolean")
+      throw new PublishError(`NOT confirmed: ${e.message}; and the merge state of PR #${pr} is UNKNOWN (could not be re-read). PR left as is; needs human review.`);
+    // verified not merged: close first; the explanatory comment is best-effort and independent
     try { gh(["-X", "PATCH", `repos/${R}/pulls/${pr}`, "-f", "state=closed"]); }
     catch (closeErr) { log(`warning: could not close PR #${pr}: ${closeErr.message}`); }
-    try { gh(["-X", "POST", `repos/${R}/issues/${pr}/comments`, "-f", `body=Publication aborted, nothing was merged: ${e.message}`]); }
+    try { gh(["-X", "POST", `repos/${R}/issues/${pr}/comments`, "-f", `body=Publication aborted; verified not merged: ${e.message}`]); }
     catch (commentErr) { log(`warning: could not comment on PR #${pr}: ${commentErr.message}`); }
     throw new PublishError(`NOT published: ${e.message}`);
   }

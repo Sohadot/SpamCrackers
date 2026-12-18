@@ -32,10 +32,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const OBSERVE_WORKFLOW = ".github/workflows/observe.yml";
 
 /**
- * pr:    { headRef, headRepo, baseRepo, authorLogin, authorType }
+ * pr:    { headRef, headRepo, baseRepo, baseRef, authorLogin, authorType, createdAt, body }
  * files: [{ filename, status, previous_filename? }]  (compare merge-base...head)
  * read:  { base(path) -> string|null, head(path) -> string|null }
- * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt } | null
+ * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt, run_started_at } | null
  * opts:  { botLogin, defaultBranch }
  * -> { automated, ok, violations[], date }
  */
@@ -50,6 +50,11 @@ function evaluate(pr, files, read, run, opts = {}) {
     v.push(`changed-file list is incomplete (${files.length} enumerated, PR reports ${opts.enumeration.expected}${opts.enumeration.complete ? "" : ", enumeration truncated"})`);
 
   if (pr.headRepo !== pr.baseRepo) v.push(`automated publication must come from ${pr.baseRepo}, not ${pr.headRepo}`);
+  // identity: an automated publication must be authored by the configured App,
+  // and nothing else; an unset identity fails closed
+  if (!opts.botLogin) v.push("the publisher App identity (OBSERVATORY_APP_BOT_LOGIN) is not configured");
+  else if (pr.authorLogin !== opts.botLogin || pr.authorType !== "Bot")
+    v.push(`automated publication must be authored by ${opts.botLogin}, not ${pr.authorLogin} (${pr.authorType})`);
   const m = BRANCH_RE.exec(pr.headRef || "");
   if (!m) v.push(`branch "${pr.headRef}" is not observatory/<YYYY-MM-DD>-<run id>-<run attempt>`);
   const D = m ? m[1] : null;
@@ -63,6 +68,19 @@ function evaluate(pr, files, read, run, opts = {}) {
       if (run.status === "completed") v.push(`run ${m[2]} has already completed`);
       if (run.head_branch !== (opts.defaultBranch || "main")) v.push(`run ${m[2]} ran on ${run.head_branch}, not ${opts.defaultBranch || "main"}`);
       if (String(run.run_attempt) !== m[3]) v.push(`branch cites attempt ${m[3]} of run ${m[2]}, but the run is on attempt ${run.run_attempt}`);
+      // the PR must have been opened during the cited attempt (observatory
+      // runs, attempts included, are serialized by one concurrency group)
+      const started = Date.parse(run.run_started_at), created = Date.parse(pr.createdAt);
+      if (!Number.isFinite(started) || !Number.isFinite(created)) v.push(`cannot bind the PR to attempt ${m[3]} of run ${m[2]} (start or creation time missing)`);
+      else if (created < started) v.push(`PR was opened before attempt ${m[3]} of run ${m[2]} started`);
+      // destination: a scheduled run only publishes to the default branch; a
+      // dispatch may publish to the default branch or the canary
+      const def = opts.defaultBranch || "main";
+      const allowed = run.event === "schedule" ? [def] : [def, "observatory-canary"];
+      if (!allowed.includes(pr.baseRef)) v.push(`run ${m[2]} (${run.event}) may not publish into ${pr.baseRef}`);
+      // the App wrote run, attempt, base and date into the PR body; they must agree
+      const claim = `Run ${m[2]}, attempt ${m[3]}, base ${pr.baseRef}, measured ${m[1]}.`;
+      if (!String(pr.body || "").includes(claim)) v.push(`PR body does not state "${claim}"`);
     }
   }
 
@@ -94,7 +112,8 @@ function evaluate(pr, files, read, run, opts = {}) {
     const headLatest = parse("head", "observatory/latest.json");
     const baseLatest = parse("base", "observatory/latest.json");
     if (!headLatest || headLatest.measuredDate !== D) v.push(`latest.json measuredDate must be ${D}`);
-    if (baseLatest && DATE_RE.test(String(baseLatest.measuredDate)) && !(D > baseLatest.measuredDate))
+    if (!baseLatest || !DATE_RE.test(String(baseLatest.measuredDate))) v.push("base observatory/latest.json is missing or unreadable; continuity cannot be checked");
+    else if (!(D > baseLatest.measuredDate))
       v.push(`${D} does not advance the published record (${baseLatest.measuredDate})`);
     for (const p of [`observatory/history/${D}.json`, `observatory/evidence/${D}.json`]) {
       const j = parse("head", p);
@@ -144,7 +163,7 @@ function cli() {
   if (m) { try { run = JSON.parse(gh([`repos/${repo}/actions/runs/${m[2]}`])); } catch { run = null; } }
   const res = evaluate(
     { headRef: pull.head.ref, headRepo: pull.head.repo ? pull.head.repo.full_name : null, baseRepo: pull.base.repo.full_name,
-      authorLogin: pull.user.login, authorType: pull.user.type },
+      baseRef: pull.base.ref, authorLogin: pull.user.login, authorType: pull.user.type, createdAt: pull.created_at, body: pull.body },
     files, { base: at(mergeBase), head: at(headSha) }, run,
     { botLogin: env.BOT_LOGIN || "", defaultBranch: pull.base.repo.default_branch,
       enumeration: { complete: complete && !!mergeBase, expected: pull.changed_files } });

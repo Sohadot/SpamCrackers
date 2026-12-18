@@ -15,14 +15,19 @@ name: observatory
 #    run from the default branch without touching main or Pages.
 #
 # PR mode: this job never pushes to the base
-# branch. scripts/publish-measurement.js commits the measurement to
-# observatory/<date>-<run id>, opens a PR with a GitHub App installation token,
-# waits for "verify" (verify.yml) and the trusted "publication-policy" status
-# (publication-policy.yml, evaluated from the default branch) on the exact head
-# SHA, merges pinned to that SHA, then requires the deployed latest.json to be
-# byte-identical to the merged one. The base-branch ruleset enforces the same
-# checks with no bypass actors. Any failure exits nonzero; nothing is reported
-# as published unless it is live.
+# branch. scripts/publish-measurement.js first reconciles earlier attempts of
+# the same run (an already-published run is not published again), commits the
+# measurement to observatory/<date>-<run id>-<run attempt>, opens a PR with a
+# GitHub App installation token, waits for "verify" (verify.yml) and the
+# trusted "publication-policy" status (publication-policy.yml, which
+# pull_request_target always runs from the DEFAULT branch, whatever the PR's
+# base) on the exact head SHA, and merges pinned to that SHA. For the
+# production base (main) it then requires the deployed latest.json to be
+# byte-identical to the merged one before reporting success. For the canary
+# base (observatory-canary) it stops at the verified merge: Pages serves only
+# main, so a canary merge is never live and is never reported as live. The
+# base branch's ruleset enforces the same checks with no bypass actors. Any
+# failure exits nonzero.
 #
 # Why an App token: commits/PRs made with GITHUB_TOKEN do not trigger other
 # workflows, so verify.yml and publication-policy.yml would never run, and

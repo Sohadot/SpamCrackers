@@ -50,11 +50,13 @@ function scenario(over = {}) {
     { filename: `observatory/evidence/${D}.json`, status: "added" },
     { filename: "catalog.json", status: "modified" },
   ];
-  const pr = { headRef: `observatory/${D}-4242-1`, headRepo: REPO, baseRepo: REPO,
-    authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", ...(over.pr || {}) };
-  const run = over.run === null ? null : { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1, ...(over.run || {}) };
+  const pr = { headRef: `observatory/${D}-4242-1`, headRepo: REPO, baseRepo: REPO, baseRef: "main",
+    authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", createdAt: "2026-11-09T07:00:00Z",
+    body: `Automated Observatory publication from x.\n\nRun 4242, attempt 1, base main, measured ${D}.\n`, ...(over.pr || {}) };
+  const run = over.run === null ? null : { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main",
+    run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z", ...(over.run || {}) };
   return evaluate(pr, files, { base: (p) => base[p] ?? null, head: (p) => head[p] ?? null }, run,
-    { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", ...(over.enumeration ? { enumeration: over.enumeration } : {}) });
+    { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", ...(over.opts || {}), ...(over.enumeration ? { enumeration: over.enumeration } : {}) });
 }
 const plus = (...extra) => [
   { filename: "observatory/latest.json", status: "modified" },
@@ -66,6 +68,11 @@ const plus = (...extra) => [
 test("policy: genuine automated measurement PR passes", () => {
   const r = scenario();
   assert.deepEqual(r, { automated: true, ok: true, violations: [], date: D });
+});
+
+test("policy: a dispatched canary publication into observatory-canary passes", () => {
+  const r = scenario({ run: { event: "workflow_dispatch" }, pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } });
+  assert.deepEqual(r.violations, []); assert.equal(r.ok, true);
 });
 
 test("policy: catalog.json is optional", () => {
@@ -114,6 +121,16 @@ const rejects = [
   ["cites attempt 0", { pr: { headRef: `observatory/${D}-4242-0` } }, /<run attempt>/],
   ["cites an earlier attempt than the run is on (stale replay)", { run: { run_attempt: 2 } }, /cites attempt 1 of run 4242, but the run is on attempt 2/],
   ["cites a later attempt than the run is on", { pr: { headRef: `observatory/${D}-4242-3` }, run: { run_attempt: 2 } }, /cites attempt 3/],
+  ["has no configured App identity to check against", { opts: { botLogin: "" } }, /App identity \(OBSERVATORY_APP_BOT_LOGIN\) is not configured/],
+  ["is authored by a different App", { pr: { authorLogin: "other-app[bot]" } }, /must be authored by spamcrackers-observatory\[bot\], not other-app\[bot\]/],
+  ["is authored by a user account named like the App", { pr: { authorType: "User" } }, /must be authored by spamcrackers-observatory\[bot\], not spamcrackers-observatory\[bot\] \(User\)/],
+  ["was opened before the cited attempt started", { pr: { createdAt: "2026-11-09T06:00:00Z" } }, /opened before attempt 1 of run 4242 started/],
+  ["cannot be time-bound to the attempt", { run: { run_started_at: undefined } }, /cannot bind the PR to attempt 1 of run 4242/],
+  ["comes from a scheduled run but targets the canary", { pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } }, /run 4242 \(schedule\) may not publish into observatory-canary/],
+  ["comes from a dispatch but targets another branch", { run: { event: "workflow_dispatch" }, pr: { baseRef: "release", body: `Run 4242, attempt 1, base release, measured ${D}.` } }, /may not publish into release/],
+  ["states a different run, attempt or base in its body", { pr: { body: `Run 4242, attempt 2, base main, measured ${D}.` } }, /PR body does not state "Run 4242, attempt 1, base main, measured 2026-11-09\."/],
+  ["has an unreadable base latest.json", { base: { "observatory/latest.json": null } }, /base observatory\/latest\.json is missing or unreadable/],
+  ["has a base latest.json without a valid date", { base: { "observatory/latest.json": JSON.stringify({ measuredDate: "soon" }) } }, /base observatory\/latest\.json is missing or unreadable/],
   ["is Bot-authored on a non-observatory branch with code changes", { pr: { headRef: "feature/x" },
     files: [{ filename: "scripts/verify.js", status: "modified" }] }, /is not observatory\//],
   ["is human-authored but uses the reserved observatory/ namespace", { pr: { authorLogin: "someone", authorType: "User" },
@@ -254,10 +271,22 @@ function fakeWorld(o = {}) {
     const f = Object.fromEntries(args.map((x, i) => args[i - 1] === "-f" ? x.split(/=(.*)/s).slice(0, 2) : null).filter(Boolean));
     w.calls.push(`${method} ${p.replace(`repos/${REPO}/`, "")}`);
     const head = () => w.heads[w.heads.length - 1];
-    if (method === "POST" && /\/pulls$/.test(p)) { w.pr = f; return JSON.stringify({ number: 7 }); }
-    if (method === "GET" && /\/pulls\?state=all/.test(p)) return JSON.stringify(o.priorPulls || []);
-    if (method === "GET" && /\/git\/matching-refs\/heads\//.test(p)) return JSON.stringify(o.refs || []);
+    if (method === "POST" && /\/pulls$/.test(p)) { w.pr = f; if (o.createFails) throw o.createFails; return JSON.stringify({ number: 7 }); }
     let m;
+    if (method === "GET" && /\/pulls\?state=all&head=/.test(p)) { if (o.headLookup instanceof Error) throw o.headLookup; return JSON.stringify(o.headLookup || []); }
+    if (method === "GET" && (m = p.match(/\/pulls\?state=all.*&page=(\d+)$/))) {
+      w.inventoryReads = (w.inventoryReads || 0) + 1;
+      const pages = typeof o.inventory === "function" ? o.inventory(w.inventoryReads) : (o.inventory || [o.priorPulls || []]);
+      const pg = pages[Number(m[1]) - 1];
+      if (pg instanceof Error) throw pg;
+      return typeof pg === "string" ? pg : JSON.stringify(pg || []);
+    }
+    if (method === "GET" && (m = p.match(/\/pulls\/(\d+)$/)) && m[1] !== "7") return JSON.stringify((o.pullDetail || {})[m[1]] || {});
+    if (method === "GET" && (m = p.match(/\/contents\/(observatory\/(?:history|evidence)\/[^?]+)\?ref=(.+)$/))) {
+      const c = ((o.contents || {})[decodeURIComponent(m[2])] || {})[m[1]];
+      if (c == null) throw new Error("HTTP 404"); return c;
+    }
+    if (method === "GET" && /\/git\/matching-refs\/heads\//.test(p)) return JSON.stringify(o.refs || []);
     if ((m = p.match(/commits\/([^/]+)\/check-runs/))) {
       w.checkReads[m[1]] = (w.checkReads[m[1]] || 0) + 1;
       const c = w.checks(m[1], w.t, w.checkReads[m[1]]);
@@ -273,15 +302,20 @@ function fakeWorld(o = {}) {
       const r = w.mergeable(head(), w.t);
       const st = typeof r === "string" ? r : r.state;
       const mergeable = typeof r === "object" && "mergeable" in r ? r.mergeable : st === "unknown" ? null : ["clean", "has_hooks", "unstable"].includes(st);
-      return JSON.stringify({ state: (typeof r === "object" && r.prState) || "open", draft: typeof r === "object" && !!r.draft,
-        head: { sha: head() }, mergeable_state: st, mergeable });
+      if (w.readFails && w.merged) throw new Error("HTTP 502");
+      const isMerged = !!(w.merged && w.mergeOk);
+      return JSON.stringify({ state: isMerged ? "closed" : (typeof r === "object" && r.prState) || "open", draft: typeof r === "object" && !!r.draft,
+        head: { sha: head() }, base: { ref: (typeof r === "object" && r.baseRef) || (w.pr && w.pr.base) }, mergeable_state: st, mergeable,
+        merged: isMerged, merge_commit_sha: isMerged ? "m1" : null });
     }
     if ((m = p.match(/compare\/([^.]+)\.\.\.(.+)$/))) {
       w.compares.push(p);
       return JSON.stringify({ status: "ahead", behind_by: 0, ...(o.compare ? o.compare(m[2], w.t) : {}) });
     }
     if (method === "PUT" && /update-branch$/.test(p)) { w.heads.push(`h${w.heads.length + 1}`); return "{}"; }
-    if (method === "PUT" && /\/merge$/.test(p)) { const r = w.mergeImpl(f.sha); w.merged = { ...f }; if (r instanceof Error) throw r; return JSON.stringify(r); }
+    if (method === "PUT" && /\/merge$/.test(p)) { const r = w.mergeImpl(f.sha); w.merged = { ...f };
+      w.mergeOk = !(r instanceof Error) && r.merged === true || !!o.mergedDespiteError; if (o.readFailsAfterMerge) w.readFails = true;
+      if (r instanceof Error) throw r; return JSON.stringify(r); }
     if (method === "POST" && /comments$/.test(p)) { if (o.commentFails) throw new Error("HTTP 403"); w.comments.push(f.body); return "{}"; }
     if (method === "PATCH" && /\/pulls\/7$/.test(p)) { w.closed = f.state === "closed"; return "{}"; }
     if (/contents\/observatory\/latest\.json\?ref=/.test(p)) { assert.equal(opt && opt.raw, true); return w.expected; }
@@ -305,7 +339,7 @@ function fakeWorld(o = {}) {
   };
   return w;
 }
-const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "1", DEFAULT_BRANCH: "main", RUN_URL: "https://example.invalid/run" };
+const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "1", BOT_NAME: "spamcrackers-observatory[bot]", DEFAULT_BRANCH: "main", RUN_URL: "https://example.invalid/run" };
 const LIM = { interval: 1000, checksTimeout: 60000, readyTimeout: 20000, pagesTimeout: 30000, liveTimeout: 30000 };
 
 test("publish: happy path -> PR, both checks, merge pinned to the verified head, deployed bytes match", async () => {
@@ -349,7 +383,7 @@ for (const [label, o, re] of preMergeFailures) {
   test(`publish: ${label} -> NOT published, PR closed, nonzero`, async () => {
     const w = fakeWorld(o);
     await assert.rejects(publish(ENV, w.deps, LIM), (e) => /^NOT published: /.test(e.message) && re.test(e.message));
-    assert.equal(w.closed, true); assert.match(w.comments[0], /nothing was merged/);
+    assert.equal(w.closed, true); assert.match(w.comments[0], /verified not merged/);
     if (!/merge/.test(label)) assert.equal(w.merged, null, "must not attempt the merge");
     assert.ok(!w.calls.some((c) => /pages/.test(c)));
   });
@@ -459,15 +493,16 @@ else { process.stderr.write("forbidden call " + p); process.exit(2); }
   return { status: r.status, out: r.stdout + r.stderr, calls };
 }
 const genuineFixture = (files, extraHead = {}) => ({
-  pull: { head: { sha: "hs", ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } }, base: { sha: "bs", repo: { full_name: REPO, default_branch: "main" } },
-    user: { login: "spamcrackers-observatory[bot]", type: "Bot" }, changed_files: files.length },
+  pull: { head: { sha: "hs", ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } }, base: { sha: "bs", ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    user: { login: "spamcrackers-observatory[bot]", type: "Bot" }, changed_files: files.length, created_at: "2026-11-09T07:00:00Z",
+    body: `Run 4242, attempt 1, base main, measured ${D}.` },
   files,
   contents: {
     mb: { "observatory/latest.json": JSON.stringify({ measuredDate: BASE_D }), "catalog.json": JSON.stringify(baseCatalog) },
     hs: { "observatory/latest.json": JSON.stringify({ measuredDate: D }), [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: D }),
       [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: D }), "catalog.json": headCatalog(), ...extraHead },
   },
-  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1 },
+  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z" },
 });
 const statusPost = (calls) => calls.find((c) => c.includes("-X"));
 const field = (call, k) => (call.find((x) => x.startsWith(k + "=")) || "").slice(k.length + 1);
@@ -667,29 +702,81 @@ test("platform: the App token is down-scoped to exactly the permissions the publ
 });
 
 // =========================================================================
-// retry safety (Issue #44 canary, GM-20261218-SC-44-CANARY-007)
+// retry safety (Issue #44 canary, GM-20261218-SC-44-CANARY-007 / REMEDIATION-009)
 // =========================================================================
+const BOT = "spamcrackers-observatory[bot]";
 const pull = (n, ref, over = {}) => ({ number: n, state: "closed", merged_at: null, merge_commit_sha: null, head: { ref }, ...over });
+const mergedPull = (n, ref) => pull(n, ref, { merged_at: "2026-12-18T19:29:32Z", merge_commit_sha: "bfd1176" });
+// GitHub's authoritative view of a genuinely published earlier attempt
+const detail = (ref, over = {}) => ({ merged: true, merge_commit_sha: "bfd1176", base: { ref: "main", repo: { full_name: REPO } },
+  head: { ref, repo: { full_name: REPO } }, user: { login: BOT, type: "Bot" }, ...over });
+const record = (d = D) => ({ [`observatory/history/${d}.json`]: JSON.stringify({ measuredDate: d }), [`observatory/evidence/${d}.json`]: JSON.stringify({ measuredDate: d }) });
+const published = (ref, over = {}) => ({ priorPulls: [mergedPull(59, ref)], pullDetail: { 59: detail(ref, over.detail) },
+  contents: over.contents || { bfd1176: record(), main: record() }, compare: over.compare });
 const noWrites = (w) => {
   assert.ok(!w.gitCalls.some((c) => /^(push|commit|checkout)/.test(c)), "no branch, commit or push");
   assert.ok(!w.calls.some((c) => /^(POST|PUT|PATCH|DELETE) /.test(c)), "no PR created, updated, merged or closed: " + w.calls.join(", "));
 };
+const A2 = { ...ENV, GITHUB_RUN_ATTEMPT: "2" };
 
 test("retry: a rerun (attempt 2) after attempt 1 failed before merging publishes on its own attempt branch", async () => {
-  const w = fakeWorld({ priorPulls: [pull(5, `observatory/${D}-4242-1`, { state: "closed" })],
-    refs: [{ ref: `refs/heads/observatory/${D}-4242-1`, object: { sha: "old" } }] });
-  const r = await publish({ ...ENV, GITHUB_RUN_ATTEMPT: "2" }, w.deps, LIM);
+  const w = fakeWorld({ priorPulls: [pull(5, `observatory/${D}-4242-1`)], refs: [{ ref: `refs/heads/observatory/${D}-4242-1`, object: { sha: "old" } }] });
+  const r = await publish(A2, w.deps, LIM);
   assert.equal(r.published, true);
   assert.equal(w.pr.head, `observatory/${D}-4242-2`);
   assert.deepEqual(w.gitCalls.filter((c) => c.startsWith("push")), [`push origin HEAD:refs/heads/observatory/${D}-4242-2`]);
-  assert.match(w.pr.body, /Run 4242, attempt 2, measured 2026-11-09\./);
+  assert.match(w.pr.body, /Run 4242, attempt 2, base main, measured 2026-11-09\./);
 });
 
-test("retry: replaying a run whose earlier attempt already merged -> 'already published', nothing written", async () => {
+test("retry: replay of a run whose earlier attempt is VERIFIED published -> 'already published', nothing written", async () => {
   for (const ref of [`observatory/${D}-4242-1`, `observatory/${D}-4242`]) { // new naming and the pre-attempt naming (as PR #59)
-    const w = fakeWorld({ priorPulls: [pull(59, ref, { merged_at: "2026-12-18T19:29:32Z", merge_commit_sha: "bfd1176" })] });
-    await assert.rejects(publish({ ...ENV, GITHUB_RUN_ATTEMPT: "2" }, w.deps, LIM),
-      /NOT published \(already published\): run 4242 was already published to main by PR #59 .*merge bfd1176.*attempt 2's fresh measurement was discarded/);
+    const w = fakeWorld(published(ref));
+    await assert.rejects(publish(A2, w.deps, LIM),
+      /NOT published \(already published\): run 4242 was already published to main by PR #59 .*merge bfd1176\), verified by authorship, destination, merge reachability and committed record; attempt 2's fresh measurement was discarded/);
+    noWrites(w);
+  }
+});
+
+const conflicting = [
+  ["authored by another account", { detail: { user: { login: "someone", type: "User" } } }, /authored by someone, not spamcrackers-observatory\[bot\]/],
+  ["authored by a different App", { detail: { user: { login: "other-app[bot]", type: "Bot" } } }, /authored by other-app\[bot\]/],
+  ["merged into another branch", { detail: { base: { ref: "observatory-canary", repo: { full_name: REPO } } } }, /merged into observatory-canary, not main/],
+  ["from a fork", { detail: { head: { ref: `observatory/${D}-4242-1`, repo: { full_name: "evil/SpamCrackers" } } } }, /head repository is not/],
+  ["not actually merged per GitHub", { detail: { merged: false } }, /not confirmed merged/],
+  ["merge commit not contained in the base", { compare: () => ({ status: "diverged" }) }, /does not contain merge commit bfd1176 \(compare: diverged\)/],
+  ["record missing at the merge commit", { contents: { main: record() } }, /history\/2026-11-09\.json missing or inconsistent at merge bfd1176/],
+  ["record missing at the base tip (later rewritten)", { contents: { bfd1176: record() } }, /missing or inconsistent at main/],
+  ["record with the wrong date", { contents: { bfd1176: record(), main: { ...record(), [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: "2026-11-02" }) } } }, /evidence\/2026-11-09\.json missing or inconsistent at main/],
+];
+for (const [label, over, re] of conflicting) {
+  test(`retry: earlier merged PR ${label} -> 'conflicting evidence', never 'already published', nothing written`, async () => {
+    const w = fakeWorld(published(`observatory/${D}-4242-1`, over));
+    await assert.rejects(publish(A2, w.deps, LIM), (e) => /NOT published \(conflicting evidence\)/.test(e.message) && re.test(e.message) && !/already published\)/.test(e.message));
+    noWrites(w);
+  });
+}
+
+test("retry: the run's PR is found on a LATER inventory page (pagination is exhaustive)", async () => {
+  const filler = (from) => Array.from({ length: 100 }, (_, i) => pull(1000 + from + i, `feature/x${from + i}`));
+  const w = fakeWorld({ ...published(`observatory/${D}-4242-1`), inventory: [filler(0), filler(100), [mergedPull(59, `observatory/${D}-4242-1`)]] });
+  await assert.rejects(publish(A2, w.deps, LIM), /already published/);
+  noWrites(w);
+});
+
+test("retry: inventory longer than the bound -> fail closed as incomplete", async () => {
+  const full = Array.from({ length: 100 }, (_, i) => pull(i + 1, `feature/${i}`));
+  const w = fakeWorld({ inventory: [full, full, full] });
+  await assert.rejects(publish(ENV, w.deps, { ...LIM, maxInventoryPages: 2 }), /PR inventory incomplete \(more than 200 PRs\)/);
+  noWrites(w);
+});
+
+test("retry: inventory read errors or malformed pages -> fail closed, nothing written", async () => {
+  for (const [pages, re] of [[[new Error("HTTP 502")], /PR inventory unreadable \(page 1: HTTP 502\)/],
+    [["{not json"], /PR inventory unreadable/], [[{ message: "rate limited" }], /page 1 is malformed/],
+    [[[{ number: 3 }]], /page 1 is malformed/],
+    [[Array.from({ length: 100 }, (_, i) => pull(i + 1, `f/${i}`)), new Error("HTTP 500")], /page 2: HTTP 500/]]) {
+    const w = fakeWorld({ inventory: pages });
+    await assert.rejects(publish(ENV, w.deps, LIM), re);
     noWrites(w);
   }
 });
@@ -700,42 +787,91 @@ test("retry: the attempt's branch name already exists -> fail closed, no push, n
   noWrites(w);
 });
 
-test("retry: a branch that only shares a prefix is not a collision", async () => {
+test("retry: a branch or run id that only shares a prefix is not a collision", async () => {
   const w = fakeWorld({ refs: [{ ref: `refs/heads/observatory/${D}-4242-12`, object: { sha: "x" } }],
-    priorPulls: [pull(9, `observatory/${D}-42421-1`, { merged_at: "t", merge_commit_sha: "z" })] }); // another run whose id starts with 4242
-  const r = await publish(ENV, w.deps, LIM);
-  assert.equal(r.published, true);
+    priorPulls: [mergedPull(9, `observatory/${D}-42421-1`)] }); // another run whose id starts with 4242
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
 });
 
 test("retry: another attempt's PR still open (concurrent or abandoned) -> fail closed, that PR untouched", async () => {
   const w = fakeWorld({ priorPulls: [pull(8, `observatory/${D}-4242-1`, { state: "open" })] });
-  await assert.rejects(publish({ ...ENV, GITHUB_RUN_ATTEMPT: "2" }, w.deps, LIM), /NOT published: PR #8 .* is still open; left untouched/);
+  await assert.rejects(publish(A2, w.deps, LIM), /NOT published: PR #8 .* is open \(before publishing\); left untouched/);
   noWrites(w);
+});
+
+test("retry: a PR of this run appears between the first scan and opening ours (concurrent attempt) -> stop before creating a PR", async () => {
+  const w = fakeWorld({ inventory: (n) => n === 1 ? [[]] : [[pull(8, `observatory/${D}-4242-1`, { state: "open" })]] });
+  await assert.rejects(publish(A2, w.deps, LIM), /PR #8 .* is open \(after pushing observatory\/2026-11-09-4242-2, before opening a PR\); left untouched/);
+  assert.ok(!w.calls.some((c) => /^POST .*pulls$/.test(c)), "no PR opened");
+  assert.ok(!w.calls.some((c) => /^(PATCH|PUT|DELETE) /.test(c)), "nothing closed, merged or deleted");
+  assert.ok(!w.gitCalls.some((c) => /push .*(--force|\+|:refs\/heads\/main|--delete)/.test(c)));
 });
 
 test("retry: push rejected (e.g. fetch first) -> no force, no PR, nonzero", async () => {
   const w = fakeWorld({ pushFails: true });
   await assert.rejects(publish(ENV, w.deps, LIM), /NOT published: push of observatory\/2026-11-09-4242-1 was rejected \(! \[rejected\] HEAD -> x \(fetch first\)\); no PR opened, nothing overwritten/);
-  assert.ok(!w.gitCalls.some((c) => /--force|\+HEAD|-f\b/.test(c)), "never forced");
+  assert.ok(!w.gitCalls.some((c) => /--force|\+HEAD|-f\b|--delete/.test(c)), "never forced or deleted");
   assert.ok(!w.calls.some((c) => /^POST .*pulls$/.test(c)), "no PR opened");
 });
 
-test("retry: missing or malformed run identity -> fail closed before any write", async () => {
-  for (const bad of [{ GITHUB_RUN_ATTEMPT: undefined }, { GITHUB_RUN_ATTEMPT: "0" }, { GITHUB_RUN_ATTEMPT: "2a" }, { GITHUB_RUN_ID: "" }]) {
+test("retry: missing or malformed run or App identity -> fail closed before any read or write", async () => {
+  for (const bad of [{ GITHUB_RUN_ATTEMPT: undefined }, { GITHUB_RUN_ATTEMPT: "0" }, { GITHUB_RUN_ATTEMPT: "2a" }, { GITHUB_RUN_ID: "" },
+    { BOT_NAME: "" }, { BOT_NAME: "[bot]" }, { BOT_NAME: "someone" }]) {
     const w = fakeWorld();
-    await assert.rejects(publish({ ...ENV, ...bad }, w.deps, LIM), /GITHUB_RUN_ID \/ GITHUB_RUN_ATTEMPT missing or malformed/);
+    await assert.rejects(publish({ ...ENV, ...bad }, w.deps, LIM), /missing or malformed/);
     noWrites(w); assert.deepEqual(w.calls, []);
   }
 });
 
-test("retry: reconciliation is read-only and happens before the branch is created", async () => {
+test("retry: reconciliation is read-only and complete before the branch is created", async () => {
   const w = fakeWorld();
   await publish(ENV, w.deps, LIM);
   const firstWrite = w.calls.findIndex((c) => /^(POST|PUT|PATCH) /.test(c));
-  assert.ok(w.calls.slice(0, 2).every((c) => c.startsWith("GET ")), w.calls.slice(0, 3).join(", "));
-  assert.ok(w.calls.findIndex((c) => /pulls\?state=all/.test(c)) < firstWrite);
+  assert.ok(w.calls.findIndex((c) => /pulls\?state=all.*page=1$/.test(c)) < firstWrite);
   assert.ok(w.calls.findIndex((c) => /git\/matching-refs/.test(c)) < firstWrite);
-  assert.ok(w.gitCalls.findIndex((c) => c.startsWith("checkout")) >= 0);
+  assert.equal(w.inventoryReads, 2, "scanned before pushing and again before opening the PR");
+});
+
+test("ambiguous create: the PR POST errors but the PR exists -> closed unmerged, reported, never merged", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [{ number: 7, state: "open", merged_at: null, head: { ref: `observatory/${D}-4242-1` } }] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /opening the PR reported an error \(HTTP 502\) but PR #7 exists .*closed it unmerged/);
+  assert.equal(w.closed, true); assert.equal(w.merged, null);
+});
+
+test("ambiguous create: the PR POST errors and no PR exists -> verified none, branch kept", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /verified that no PR exists for observatory\/2026-11-09-4242-1\. Branch kept\./);
+  assert.equal(w.merged, null);
+});
+
+test("ambiguous create: the PR POST errors and the lookup errors too -> UNKNOWN, no claim", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: new Error("HTTP 503") });
+  await assert.rejects(publish(ENV, w.deps, LIM), /whether one exists for observatory\/2026-11-09-4242-1 is UNKNOWN/);
+});
+
+test("ambiguous merge: the merge request errors but GitHub shows it merged -> reported as merged, never 'nothing was merged'", async () => {
+  const w = fakeWorld({ merge: () => new Error("HTTP 502 Bad Gateway"), mergedDespiteError: true });
+  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /PR #7 IS merged as m1; deployment NOT confirmed/.test(e.message) && !/NOT published/.test(e.message));
+  assert.equal(w.closed, false, "a merged PR is not 'closed as aborted'");
+  assert.ok(!w.comments.some((c) => /not merged|nothing was merged/.test(c)));
+});
+
+test("ambiguous merge: the merge request errors and the PR state cannot be read -> UNKNOWN, PR left as is", async () => {
+  const w = fakeWorld({ merge: () => new Error("HTTP 502"), readFailsAfterMerge: true });
+  await assert.rejects(publish(ENV, w.deps, LIM), /merge state of PR #7 is UNKNOWN .*PR left as is/);
+  assert.equal(w.closed, false); assert.deepEqual(w.comments, []);
+});
+
+test("retarget: someone changes the PR's base branch -> fail closed before merging", async () => {
+  const w = fakeWorld({ mergeable: () => ({ state: "clean", baseRef: "release" }) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /PR base was changed to release, not main/);
+  assert.equal(w.merged, null);
+});
+
+test("serialization: the observatory workflow keeps one concurrency group without cancelling, so attempts never overlap", () => {
+  const y = fs.readFileSync(path.join(ROOT, ".github/workflows/observe.yml"), "utf8");
+  assert.match(y, /^concurrency:\n  group: observatory\n  cancel-in-progress: false$/m);
+  assert.doesNotMatch(y, /^[ \t]+concurrency:/m, "no job-level override of the workflow-level group");
 });
 
 test("retry: a publisher branch name always satisfies the policy's branch pattern", () => {
