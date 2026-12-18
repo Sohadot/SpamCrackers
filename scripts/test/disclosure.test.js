@@ -260,3 +260,111 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
   assert.match(std, /not that mail is actually signed/);
   assert.match(std, /not that they accept or filter mail/);
 });
+
+/* ---------- SC-08: social preview cards ---------- */
+{
+  const ROOT = path.join(__dirname, "../..");
+  const { cards } = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/og/cards.json"), "utf8"));
+  const gen = require("../og/generate.js");
+  const unesc = (s) => s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+  const meta = (src, attr, key) => {
+    const m = src.match(new RegExp(`<meta ${attr}="${key.replace(/[:.]/g, "\\$&")}" content="([^"]*)" />`));
+    return m ? unesc(m[1]) : null;
+  };
+  const pngSize = (file) => {
+    const b = fs.readFileSync(path.join(ROOT, file));
+    assert.equal(b.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", file + " is a PNG");
+    assert.equal(b.subarray(12, 16).toString("ascii"), "IHDR", file);
+    return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  };
+
+  test("SC-08: 15 cards, each a true 1200x630 PNG", () => {
+    assert.equal(cards.length, 15);
+    assert.equal(new Set(cards.map((c) => c.file)).size, 15);
+    for (const c of cards) assert.deepEqual(pngSize(c.file), [1200, 630], c.file);
+  });
+
+  test("SC-08: every page's og/twitter image is its card, with true size and matching alt text", () => {
+    const pages = execSyncList();
+    const covered = new Map();
+    for (const c of cards) for (const p of c.pages) covered.set(p, c);
+    for (const p of pages) {
+      const src = fs.readFileSync(path.join(ROOT, p), "utf8");
+      const img = meta(src, "property", "og:image");
+      if (!img) continue;
+      const c = covered.get(p);
+      assert.ok(c, p + " has an og:image but no card");
+      assert.equal(img, "https://spamcrackers.com/" + c.file, p);
+      assert.equal(meta(src, "name", "twitter:image"), img, p);
+      assert.equal(meta(src, "name", "twitter:card"), "summary_large_image", p);
+      assert.equal(meta(src, "property", "og:image:width"), "1200", p);
+      assert.equal(meta(src, "property", "og:image:height"), "630", p);
+      assert.equal(meta(src, "property", "og:image:alt"), c.alt, p);
+      assert.equal(meta(src, "name", "twitter:image:alt"), c.alt, p);
+      covered.delete(p);
+    }
+    assert.deepEqual([...covered.keys()], [], "every page named in cards.json exists and uses its card");
+  });
+  function execSyncList() {
+    const out = [];
+    (function walk(d) {
+      for (const e of fs.readdirSync(path.join(ROOT, d), { withFileTypes: true })) {
+        if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "scripts") continue;
+        const rel = d ? d + "/" + e.name : e.name;
+        if (e.isDirectory()) walk(rel); else if (e.name === "index.html") out.push(rel);
+      }
+    })("");
+    return out;
+  }
+
+  test("SC-08: card names match the page they preview (og:title)", () => {
+    for (const c of cards) {
+      if (c.kind === "brand") continue;
+      const src = fs.readFileSync(path.join(ROOT, c.pages[0]), "utf8");
+      const name = meta(src, "property", "og:title").split(" — ")[0].toLowerCase();
+      assert.ok((c.eyebrow + " " + c.title).toLowerCase().includes(name), `${c.file}: "${name}" not named on the card`);
+    }
+  });
+
+  test("SC-08: cards make no grade claim, and every number on them matches the published data", () => {
+    for (const c of cards) {
+      const text = [c.eyebrow, c.title, c.sub, c.chip, c.alt].join(" ");
+      assert.doesNotMatch(text.replace(/A\+ to F/g, ""), /\bA\+|\bSOVEREIGN\b|\bARMORED\b|\bgrade[sd]? (A|B|C|D|F)\b|\bscore[sd]? \d/i, c.file);
+    }
+    const model = JSON.parse(fs.readFileSync(path.join(ROOT, "intelligence/model.json"), "utf8"));
+    const per = {};
+    for (const t of model.techniques) per[t.pillar] = (per[t.pillar] || 0) + 1;
+    const patterns = JSON.parse(fs.readFileSync(path.join(ROOT, "intelligence/patterns.json"), "utf8"));
+    const evidence = JSON.parse(fs.readFileSync(path.join(ROOT, "intelligence/evidence.json"), "utf8"));
+    const decisions = JSON.parse(fs.readFileSync(path.join(ROOT, "decisions.json"), "utf8"));
+    const want = {
+      "intelligence/og/intelligence.png": `${model.pillars.length} pillars · ${model.techniques.length} techniques`,
+      "intelligence/og/techniques.png": `${model.pillars.length} pillars · searchable`,
+      "intelligence/og/patterns.png": `${patterns.patterns.length} patterns · CC BY 4.0`,
+      "intelligence/og/evidence.png": `${evidence.evidenceClasses.length} classes · ${evidence.confidenceTiers.length} tiers`,
+      "intelligence/og/governance.png": `v${model.version} · ${model.license}`,
+      "intelligence/og/decisions.png": `${decisions.decisions.length} decisions`,
+    };
+    for (const code of ["PHI", "BEC", "MAL", "SCM", "SPO"]) {
+      const c = cards.find((x) => x.chip.startsWith("Pillar " + code));
+      assert.ok(c, code);
+      assert.equal(c.chip, `Pillar ${code} · ${per[code]} techniques`);
+    }
+    for (const [file, chip] of Object.entries(want)) assert.equal(cards.find((c) => c.file === file).chip, chip, file);
+    assert.match(cards.find((c) => c.file === "intelligence/og/techniques.png").sub, new RegExp("^" + model.techniques.length + " techniques"));
+    assert.match(cards.find((c) => c.file === "intelligence/og/intelligence.png").sub, /six pillars/);
+    assert.equal(model.pillars.length, 6);
+  });
+
+  test("SC-08: the generator keeps text inside a safe area that survives platform crops, offline", () => {
+    const { W, H, SAFE } = gen;
+    assert.deepEqual([W, H], [1200, 630]);
+    assert.ok(SAFE.left >= 60 && W - SAFE.right >= 60, "side margins");
+    // X large cards crop to 2:1 (1200x600): 15 px top and bottom
+    assert.ok(SAFE.top >= 15 + 40 && H - SAFE.bottom >= 15 + 40, "vertical margins beyond the 2:1 crop");
+    for (const c of cards) {
+      const h = gen.html(c);
+      assert.doesNotMatch(h, /https?:\/\//, c.file + ": no network resources in the card");
+    }
+  });
+}

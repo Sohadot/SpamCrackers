@@ -1,0 +1,190 @@
+{
+  "_comment": "Source for the 15 social preview cards (1200x630). Regenerate with: node scripts/og/generate.js. Numbers in chips are checked against intelligence/model.json, patterns.json, evidence.json and decisions.json by scripts/test/og.test.js.",
+  "cards": [
+    {
+      "file": "og-image.png",
+      "kind": "brand",
+      "pages": [
+        "index.html",
+        "standard/index.html",
+        "observatory/index.html",
+        "playbook/index.html",
+        "glossary/index.html"
+      ],
+      "eyebrow": "Email signal forensics",
+      "title": "SpamCrackers",
+      "sub": "The reference standard for email's true signal.",
+      "path": "",
+      "chip": "A+ to F · SPF · DKIM · DMARC · MX",
+      "alt": "SpamCrackers — the reference standard for email's true signal. SPF, DKIM, DMARC and MX graded A+ to F."
+    },
+    {
+      "file": "intelligence/og/intelligence.png",
+      "pages": [
+        "intelligence/index.html"
+      ],
+      "eyebrow": "Reference model v1.0",
+      "title": "Email Abuse Intelligence",
+      "sub": "The reference layer — six pillars, one model.",
+      "path": "/intelligence",
+      "chip": "6 pillars · 163 techniques",
+      "alt": "Email Abuse Intelligence — The reference layer — six pillars, one model. SpamCrackers, spamcrackers.com/intelligence."
+    },
+    {
+      "file": "intelligence/og/phishing.png",
+      "pages": [
+        "intelligence/phishing/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · PHI",
+      "title": "Phishing Intelligence",
+      "sub": "Credential theft, modelled end to end.",
+      "path": "/intelligence/phishing",
+      "chip": "Pillar PHI · 30 techniques",
+      "alt": "Phishing Intelligence — Credential theft, modelled end to end. SpamCrackers, spamcrackers.com/intelligence/phishing."
+    },
+    {
+      "file": "intelligence/og/bec.png",
+      "pages": [
+        "intelligence/bec/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · BEC",
+      "title": "Business Email Compromise",
+      "sub": "The costliest email abuse — no malware to catch.",
+      "path": "/intelligence/bec",
+      "chip": "Pillar BEC · 27 techniques",
+      "alt": "Business Email Compromise — The costliest email abuse — no malware to catch. SpamCrackers, spamcrackers.com/intelligence/bec."
+    },
+    {
+      "file": "intelligence/og/mal.png",
+      "pages": [
+        "intelligence/mal/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · MAL",
+      "title": "Malware Delivery",
+      "sub": "The envelope is the exploit.",
+      "path": "/intelligence/mal",
+      "chip": "Pillar MAL · 29 techniques",
+      "alt": "Malware Delivery — The envelope is the exploit. SpamCrackers, spamcrackers.com/intelligence/mal."
+    },
+    {
+      "file": "intelligence/og/scam.png",
+      "pages": [
+        "intelligence/scam/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · SCM",
+      "title": "Scam & Fraud",
+      "sub": "The con that needs no code.",
+      "path": "/intelligence/scam",
+      "chip": "Pillar SCM · 25 techniques",
+      "alt": "Scam & Fraud — The con that needs no code. SpamCrackers, spamcrackers.com/intelligence/scam."
+    },
+    {
+      "file": "intelligence/og/spoofing.png",
+      "pages": [
+        "intelligence/spoofing/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · SPO",
+      "title": "Spoofing & Impersonation",
+      "sub": "Identity is the first thing forged.",
+      "path": "/intelligence/spoofing",
+      "chip": "Pillar SPO · 24 techniques",
+      "alt": "Spoofing & Impersonation — Identity is the first thing forged. SpamCrackers, spamcrackers.com/intelligence/spoofing."
+    },
+    {
+      "file": "intelligence/og/techniques.png",
+      "pages": [
+        "intelligence/techniques/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · Reference",
+      "title": "Technique Index",
+      "sub": "163 techniques, one searchable page.",
+      "path": "/intelligence/techniques",
+      "chip": "6 pillars · searchable",
+      "alt": "Technique Index — 163 techniques, one searchable page. SpamCrackers, spamcrackers.com/intelligence/techniques."
+    },
+    {
+      "file": "intelligence/og/patterns.png",
+      "pages": [
+        "intelligence/patterns/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · Patterns",
+      "title": "Patterns Library",
+      "sub": "Campaign archetypes composed from the model's techniques.",
+      "path": "/intelligence/patterns",
+      "chip": "8 patterns · CC BY 4.0",
+      "alt": "Patterns Library — Campaign archetypes composed from the model's techniques. SpamCrackers, spamcrackers.com/intelligence/patterns."
+    },
+    {
+      "file": "intelligence/og/evidence.png",
+      "pages": [
+        "intelligence/evidence/index.html"
+      ],
+      "eyebrow": "Evidence & Confidence Model",
+      "title": "No claim without an observable.",
+      "sub": "Five evidence classes, four confidence tiers.",
+      "path": "/intelligence/evidence",
+      "chip": "5 classes · 4 tiers",
+      "alt": "No claim without an observable — Five evidence classes, four confidence tiers. SpamCrackers, spamcrackers.com/intelligence/evidence."
+    },
+    {
+      "file": "intelligence/og/governance.png",
+      "pages": [
+        "intelligence/governance/index.html"
+      ],
+      "eyebrow": "Email Abuse Intelligence · Governance",
+      "title": "Model Governance",
+      "sub": "Deterministic, transparent, defensive by design.",
+      "path": "/intelligence/governance",
+      "chip": "v1.0.0 · CC BY 4.0",
+      "alt": "Model Governance — Deterministic, transparent, defensive by design. SpamCrackers, spamcrackers.com/intelligence/governance."
+    },
+    {
+      "file": "intelligence/og/methodology.png",
+      "pages": [
+        "methodology/index.html"
+      ],
+      "eyebrow": "Methodology & Limitations",
+      "title": "How every grade is produced.",
+      "sub": "What is measured, what is not, and where uncertainty lives.",
+      "path": "/methodology",
+      "chip": "SPF · DKIM · DMARC · MX",
+      "alt": "How every grade is produced — What is measured, what is not, and where uncertainty lives. SpamCrackers, spamcrackers.com/methodology."
+    },
+    {
+      "file": "intelligence/og/decisions.png",
+      "pages": [
+        "decisions/index.html"
+      ],
+      "eyebrow": "Architecture Decisions",
+      "title": "Why it is built this way.",
+      "sub": "The decisions, the alternatives rejected, the trade-offs accepted.",
+      "path": "/decisions",
+      "chip": "10 decisions",
+      "alt": "Why it is built this way — The decisions, the alternatives rejected, the trade-offs accepted. SpamCrackers, spamcrackers.com/decisions."
+    },
+    {
+      "file": "intelligence/og/map.png",
+      "pages": [
+        "map/index.html"
+      ],
+      "eyebrow": "The Map · How it fits together",
+      "title": "One system, two loops.",
+      "sub": "The operational loop, and the governance spine beneath it.",
+      "path": "/map",
+      "chip": "Start here",
+      "alt": "One system, two loops — The operational loop, and the governance spine beneath it. SpamCrackers, spamcrackers.com/map."
+    },
+    {
+      "file": "intelligence/og/cite.png",
+      "pages": [
+        "cite/index.html"
+      ],
+      "eyebrow": "Cite & Reproduce · CC BY 4.0",
+      "title": "Cite it. Reproduce it.",
+      "sub": "Versioned works, open datasets, a machine-readable catalog.",
+      "path": "/cite",
+      "chip": "catalog.json",
+      "alt": "Cite it. Reproduce it — Versioned works, open datasets, a machine-readable catalog. SpamCrackers, spamcrackers.com/cite."
+    }
+  ]
+}
