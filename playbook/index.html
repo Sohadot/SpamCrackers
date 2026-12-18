@@ -525,7 +525,7 @@
           <div class="fix-h-l"><span class="idchip">DMARC</span><h3>Domain-based Message Authentication</h3></div>
           <span class="fix-weight mono">+25 pts</span>
         </div>
-        <p class="fix-why">Ties SPF and DKIM to the visible From address and tells receivers what to do on failure — the only control that actually stops exact-domain spoofing.</p>
+        <p class="fix-why">Ties SPF and DKIM to the visible From address and tells receivers what to do on failure — the control designed against exact-domain spoofing, when receivers apply it.</p>
         <div class="fix-steps">
           <div class="fix-label">Remediation</div>
           <ol>
@@ -627,7 +627,7 @@
         <div class="fix-h-l"><span class="idchip">WEB-ONLY</span><h3>Publish a &ldquo;sends nothing&rdquo; lockdown</h3></div>
         <span class="fix-weight mono">anti-spoof</span>
       </div>
-      <p class="fix-why">With no SPF or DMARC, anyone can send mail as your domain and nothing contradicts them — even if you never send a message. These four records shut that down completely.</p>
+      <p class="fix-why">With no SPF or DMARC, anyone can send mail as your domain and nothing contradicts them — even if you never send a message. These four records publish the policy that lets receivers reject it.</p>
       <div class="fix-steps">
         <div class="fix-label">Records to publish</div>
         <ol>

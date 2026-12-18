@@ -368,7 +368,7 @@
     </div>
     <h3 id="data-flows" class="reveal" style="margin-top:2.4rem">What leaves your browser</h3>
     <div class="mth-list reveal">
-      <div class="mth-item"><dt>Messages</dt><dd>Text pasted into message mode is checked in your browser against six English keyword rules. It is never sent or stored.</dd></div>
+      <div class="mth-item"><dt>Messages</dt><dd>Text pasted into message mode is checked in your browser against six keyword rules written for English. It is never sent or stored.</dd></div>
       <div class="mth-item"><dt>Domain checks</dt><dd>Your browser sends each record name it needs (the domain, <code>_dmarc.&lt;domain&gt;</code> and 19 <code>&lt;selector&gt;._domainkey.&lt;domain&gt;</code> names) to Google Public DNS at <code>dns.google</code>. Google receives those names and your IP address, as with any web request, and handles them under its own privacy policy. No scan is sent to a server of ours: SpamCrackers runs none for checks.</dd></div>
       <div class="mth-item"><dt>Example lookups</dt><dd>The homepage registry looks up six example domains when it scrolls into view, so viewing it also sends those names and your IP address to <code>dns.google</code>. The Observatory page shows its published weekly record; it queries <code>dns.google</code> only if that record cannot be loaded, or when you use its own check box.</dd></div>
       <div class="mth-item"><dt>Recent scans</dt><dd>The last 8 domains you grade, with their grades, are kept in your browser's local storage (key <code>sc_ledger</code>) so you can re-run them, until you press <b>Clear</b> under the tool or clear site data in your browser. They are never sent anywhere.</dd></div>
@@ -439,7 +439,7 @@
       <p class="sub">A defensible grade is precise about its boundaries. The following are <em>not</em> part of the score — stated plainly so no grade is read as more than it is.</p></div>
     <dl class="mth-list reveal">
         <div class="mth-item"><dt>DKIM completeness</dt><dd>DKIM is probed against 19 common selectors. A key on any other selector is reported as not found and scores 0, which caps that domain's full grade at 75 (B) even if it signs every message. Not found is not absent. SPF, DMARC and MX are read directly.</dd></div>
-<div class="mth-item"><dt>Message mode</dt><dd>The message check is six English keyword rules. It does not read other languages, in Latin or any other script; such text gets no verdict. A match is a warning sign. No match is not a sign that a message is safe.</dd></div>
+<div class="mth-item"><dt>Message mode</dt><dd>The message check is six keyword rules written for English. They have not been validated for other languages, and the check does not detect the language of a message. A match is a warning sign. No match is not a sign that a message is safe.</dd></div>
         <div class="mth-item"><dt>Key strength &amp; rotation</dt><dd>The presence of a DKIM key is scored, not its algorithm, bit length, or rotation hygiene.</dd></div>
         <div class="mth-item"><dt>SPF evaluation depth</dt><dd>The SPF qualifier is read from the published record. The 10-DNS-lookup limit, recursive <code>include:</code> resolution, and macro expansion are not evaluated.</dd></div>
         <div class="mth-item"><dt>DMARC enforcement in practice</dt><dd>The declared policy is read. Whether a given receiver honours it — and any <code>pct</code>, <code>sp</code>, or alignment-mode nuance — is out of scope.</dd></div>

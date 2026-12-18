@@ -634,7 +634,7 @@
     <div class="sec-head reveal">
       <span class="eyebrow">03 · Live tool</span>
       <h2>Crack your domain's signal.</h2>
-      <p style="color:var(--ink-dim);margin-top:1rem;max-width:56ch">Enter your domain and we run a live DNS forensics pass — <b style="color:var(--signal)">SPF, DKIM, DMARC and MX</b> — and grade the published records A+ to F. Or switch to message mode and check a single email against six English keyword rules.</p>
+      <p style="color:var(--ink-dim);margin-top:1rem;max-width:56ch">Enter your domain and we run a live DNS forensics pass — <b style="color:var(--signal)">SPF, DKIM, DMARC and MX</b> — and grade the published records A+ to F. Or switch to message mode and check a single email against six keyword rules written for English.</p>
     </div>
 
     <div class="lab-shell reveal">
@@ -670,7 +670,7 @@
               <button class="chip" type="button" data-sample="ham">✓ real mail</button>
             </div>
             <button class="btn btn-primary lab-run" id="run" type="button">▶ Run the crack</button>
-            <p class="lab-fine">Six English keyword rules, run in your browser. Text in other languages is not assessed, whatever its script. The message is never sent or stored.</p>
+            <p class="lab-fine">Six keyword rules written for English, run in your browser. They have not been validated for other languages. The message is never sent or stored.</p>
           </div>
         </div>
         <div class="lab-out" id="out">
@@ -687,19 +687,19 @@
   <div class="wrap">
     <div class="sec-head reveal">
       <span class="eyebrow">04 · The standard</span>
-      <h2>One standard. Four pillars. A single grade.</h2>
-      <p style="color:var(--ink-dim);margin-top:1rem;max-width:58ch">Trust comes from showing your work. Every domain is graded the same transparent way — no black box, no opinion. Here is exactly how a domain earns its grade under the <a class="ilink" href="/standard/">SpamCrackers Standard v1.0</a>.</p>
+      <h2>One standard. Two scopes. One scale.</h2>
+      <p style="color:var(--ink-dim);margin-top:1rem;max-width:58ch">Trust comes from showing your work. Every domain is graded from the records it publishes in DNS, the same way every time. The domain check gives the <b>full grade</b> below; the registry and the Observatory give the <b>index grade</b>, from SPF, DMARC and MX only, on the same A+ to F scale. Both follow the <a class="ilink" href="/standard/">SpamCrackers Standard v1.0</a>.</p>
     </div>
     <div class="std-cols">
       <div class="std-rubric reveal">
         <div class="std-label">The full grade · four pillars · 25 pts each</div>
         <table class="std-table">
-          <thead><tr><th>Pillar</th><th>What it proves</th><th class="wt">Full marks</th></tr></thead>
+          <thead><tr><th>Pillar</th><th>What is read from public DNS</th><th class="wt">Full marks</th></tr></thead>
           <tbody>
-            <tr><td class="pk">SPF</td><td>Only authorized servers may send as you</td><td class="wt">ends in -all</td></tr>
-            <tr><td class="pk">DKIM</td><td>Messages carry a verifiable signature</td><td class="wt">key found on a probed selector</td></tr>
-            <tr><td class="pk">DMARC</td><td>Receivers are told to reject impostors</td><td class="wt">p=reject</td></tr>
-            <tr><td class="pk">MX</td><td>Mail is actually received and routed</td><td class="wt">resolves</td></tr>
+            <tr><td class="pk">SPF</td><td>A <code>v=spf1</code> record and its <code>all</code> qualifier</td><td class="wt">ends in -all</td></tr>
+            <tr><td class="pk">DKIM</td><td>A public signing key on one of 19 probed selectors</td><td class="wt">key found on a probed selector</td></tr>
+            <tr><td class="pk">DMARC</td><td>A <code>v=DMARC1</code> record and its <code>p=</code> policy</td><td class="wt">p=reject</td></tr>
+            <tr><td class="pk">MX</td><td>MX records naming hosts that accept mail for the domain</td><td class="wt">at least one MX host</td></tr>
           </tbody>
         </table>
       </div>
@@ -1052,7 +1052,7 @@
       if(/-all\b/.test(spf)){ score+=25; checks.push(ck("SPF","pass",25,spf,"Hard-fail policy (-all): senders you didn't authorize are rejected.",null)); }
       else if(/~all\b/.test(spf)){ score+=18; checks.push(ck("SPF","warn",18,spf,"Soft-fail (~all): spoofed mail is accepted but marked.","Tighten to -all once you're sure every sender is listed.")); }
       else { score+=10; checks.push(ck("SPF","warn",10,spf,"SPF exists but ends with a neutral/permissive qualifier.","End your SPF record with -all to actually block spoofing.")); }
-    } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Anyone can send mail as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
+    } else { checks.push(ck("SPF","fail",0,null,"No SPF record. Nothing published says which servers may send as your domain.","Publish a TXT record like: v=spf1 include:_your_provider -all")); }
 
     if(dkimHit){ score+=25; checks.push(ck("DKIM","pass",25,dkimHit.rec.slice(0,90)+(dkimHit.rec.length>90?"…":""),"Signing key found on selector “"+dkimHit.sel+"”. Receivers can verify messages signed with this key.",null)); }
     else { checks.push(ck("DKIM","unknown",0,null,"No DKIM key found on the "+DKIM_SELECTORS.length+" common selectors checked. This does not show that DKIM is absent: a key published under another selector cannot be seen from DNS alone.","If you don't sign mail yet, turn on DKIM in your mail provider and publish the key it gives you. If you do, your provider's selector is not one of the common ones checked.")); }

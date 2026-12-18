@@ -87,7 +87,7 @@ test("SC-04: every link to the data-flow section resolves", () => {
 
 test("SC-04: the domain and message panels each state where input goes", () => {
   assert.match(index, /the domain name is sent to Google Public DNS \(dns\.google\)/);
-  assert.match(index, /Six English keyword rules, run in your browser\. Text in other languages is not assessed, whatever its script\. The message is never sent or stored\./);
+  assert.match(index, /Six keyword rules written for English, run in your browser\. They have not been validated for other languages\. The message is never sent or stored\./);
 });
 
 /* ---------- SC-04: actual data flows match the words ---------- */
@@ -230,12 +230,27 @@ test("SC-06: DKIM not found is described as not proof of absence", () => {
   assert.match(std, /Not found is not absent\./);
 });
 
-test("SC-07: the message check is described as English keyword rules regardless of script", () => {
+test("SC-07: the message check is described as English rules, not validated for other languages, with no language detection implied", () => {
   const mth = read("methodology/index.html");
-  assert.match(index, /Six English keyword rules, run in your browser\. Text in other languages is not assessed, whatever its script\./);
-  assert.match(mth, /<dt>Message mode<\/dt><dd>The message check is six English keyword rules\. It does not read other languages, in Latin or any other script/);
+  assert.match(index, /Six keyword rules written for English, run in your browser\. They have not been validated for other languages\./);
+  assert.match(mth, /<dt>Message mode<\/dt><dd>The message check is six keyword rules written for English\. They have not been validated for other languages, and the check does not detect the language of a message\./);
+  for (const s of [index, mth]) assert.doesNotMatch(s, /not assessed, whatever its script|does not read other languages|such text gets no verdict/);
   const T = require("../../tool-core.js");
   const fr = T.analyzeMessage("Bonjour, merci pour le rapport du troisième trimestre. Pouvons-nous nous voir jeudi ?");
   assert.equal(fr.verdict.key, "inconclusive");
-  assert.match(fr.verdict.desc, /English keyword rules/);
+  assert.match(fr.verdict.desc, /written for English/);
+});
+
+test("SC-06: rubric rows describe what is read from DNS, not sending, signing or receiver behaviour", () => {
+  const std = read("standard/index.html");
+  assert.match(index, /<th>What is read from public DNS<\/th>/);
+  for (const re of [/What it proves/, /Only authori[sz]ed servers may send as/, /Messages carry a verifiable signature/,
+    /Receivers are told to reject/, /Mail is actually received/, /impossible to forge/, /The only control that reliably stops/,
+    /Mail is received and can be filtered/, /One grade for email trust/, /A single grade\./, /Anyone can send mail as your domain\./])
+    for (const [f, s] of [["index.html", index], ["standard/index.html", std]]) assert.doesNotMatch(s, re, `${f}: ${re}`);
+  assert.match(std, /The grade reads the published policy, not how a receiver applies it\./);
+  for (const f of ["glossary/index.html", "playbook/index.html"])
+    assert.doesNotMatch(read(f), /the only control that (reliably|actually) stops|shut that down completely/i, f);
+  assert.match(std, /not that mail is actually signed/);
+  assert.match(std, /not that they accept or filter mail/);
 });

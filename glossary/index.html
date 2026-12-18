@@ -123,7 +123,7 @@
           "@type": "DefinedTerm",
           "@id": "https://spamcrackers.com/glossary/#term-dmarc",
           "name": "DMARC",
-          "description": "A policy that ties SPF and DKIM to the visible From address and tells receivers what to do on failure — monitor, quarantine or reject. The only control that reliably stops exact-domain spoofing."
+          "description": "A policy that ties SPF and DKIM to the visible From address and tells receivers what to do on failure — monitor, quarantine or reject. It is the control designed against exact-domain spoofing, when receivers apply it."
         },
         {
           "@type": "DefinedTerm",
@@ -631,9 +631,9 @@
         <p class="gdef">A label that identifies which published key verifies a given DKIM signature, allowing multiple and rotating keys per domain.</p>
         <div class="gsee"><a href="/playbook/#fix-DKIM">Fix it ↗</a></div>
       </article>
-      <article class="gterm" id="term-dmarc" data-text="dmarc domain-based message authentication, reporting and conformance a policy that ties spf and dkim to the visible from address and tells receivers what to do on failure — monitor, quarantine or reject. the only control that reliably stops exact-domain spoofing.">
+      <article class="gterm" id="term-dmarc" data-text="dmarc domain-based message authentication, reporting and conformance a policy that ties spf and dkim to the visible from address and tells receivers what to do on failure — monitor, quarantine or reject. it is the control designed against exact-domain spoofing, when receivers apply it.">
         <div class="gterm-head"><h2>DMARC</h2><span class="gterm-alias">Domain-based Message Authentication, Reporting and Conformance</span></div>
-        <p class="gdef">A policy that ties SPF and DKIM to the visible From address and tells receivers what to do on failure — monitor, quarantine or reject. The only control that reliably stops exact-domain spoofing.</p>
+        <p class="gdef">A policy that ties SPF and DKIM to the visible From address and tells receivers what to do on failure — monitor, quarantine or reject. It is the control designed against exact-domain spoofing, when receivers apply it.</p>
         <div class="gsee"><a href="/playbook/#fix-DMARC">Fix it ↗</a><a href="/intelligence/spoofing/#SPO-AU-03">Abuse ↗</a></div>
       </article>
       <article class="gterm" id="term-dmarc-alignment" data-text="dmarc alignment adkim, aspf the requirement that the domain which passes spf or dkim matches the visible from domain. without alignment, a message can pass authentication for an unrelated domain yet still spoof yours.">

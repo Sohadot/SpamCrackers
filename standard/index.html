@@ -386,8 +386,8 @@
   <div class="wrap">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span class="sep">/</span><span class="here">The Standard</span></nav>
     <div class="eyebrow">The SpamCrackers Standard · v1.0</div>
-    <h1>One grade for email trust.</h1>
-    <p class="lede">Email authentication is four separate records and a lot of jargon. The Standard turns them into a single, transparent grade — <strong>A+ to F</strong> — for how complete a domain's published email authentication is. Public rubric, computed <a class="ilink" href="/#lab">live in your browser</a>, versioned and citable.</p>
+    <h1>One scale for email authentication.</h1>
+    <p class="lede">Email authentication is four separate records and a lot of jargon. The Standard turns what a domain publishes into a transparent grade — <strong>A+ to F</strong>. The domain check gives the full grade from all four records; the Observatory gives an index grade from three, on the same scale. Public rubric, computed <a class="ilink" href="/#lab">live in your browser</a>, versioned and citable.</p>
   </div>
 </section>
 
@@ -396,7 +396,7 @@
     <div class="sec-head reveal"><span class="eyebrow">01 · Why a standard</span><h2>Posture you can read at a glance.</h2></div>
     <div class="prose reveal">
       <p>Ask most tools whether your email is secure and you get four raw verdicts and a shrug. Is a soft-fail SPF with monitoring-only DMARC good or bad? Compared to what? Raw pass/fail hides the answer that actually matters: <em>how exposed am I, and to whom?</em></p>
-      <p>The Standard answers that in one symbol. It weighs the four controls that determine whether someone can send mail as you, rolls them into a score, and maps that score to a fixed band — from <strong>Sovereign</strong> to <strong>Open</strong>. The tier names label score bands; what reaches each band is set by the rubric below. The rubric is public and fixed, so two domains graded a year apart are graded the same way.</p>
+      <p>The Standard answers that in one symbol. It reads the four records a domain publishes for email authentication, scores each against a fixed rubric, adds them up, and maps that score to a fixed band — from <strong>Sovereign</strong> to <strong>Open</strong>. The tier names label score bands; what reaches each band is set by the rubric below. The rubric is public and fixed, so two domains graded a year apart are graded the same way.</p>
     </div>
   </div>
 </section>
@@ -411,25 +411,25 @@
 
         <tr>
           <td><span class="idchip">SPF</span></td>
-          <td class="pk">Only servers you authorise may send as your domain.<div class="rub-why">Without it, anyone can send mail as you and no record contradicts them. SPF is the foundation of sender identity.</div></td>
+          <td class="pk">A published SPF record (<code>v=spf1</code>) and its <code>all</code> qualifier.<div class="rub-why">SPF lists the servers the domain says may send for it; <code>-all</code> asks receivers to fail anything else. The grade reads the published policy, not how a receiver applies it.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
         <tr>
           <td><span class="idchip">DKIM</span></td>
-          <td class="pk">Every message carries a signature receivers can verify.<div class="rub-why">A cryptographic proof that the message is genuinely yours and unaltered — impossible to forge without your private key.</div></td>
+          <td class="pk">A public DKIM key on one of 19 probed selectors.<div class="rub-why">A published key lets receivers verify signatures on the domain's mail. The grade checks that a key is published, not that mail is actually signed.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
         <tr>
           <td><span class="idchip">DMARC</span></td>
-          <td class="pk">Receivers are told to reject anything that fails.<div class="rub-why">Ties SPF and DKIM to the visible From address and enforces a policy. The only control that reliably stops exact-domain spoofing.</div></td>
+          <td class="pk">A published DMARC record (<code>v=DMARC1</code>) and its <code>p=</code> policy.<div class="rub-why">DMARC asks receivers to check that SPF or DKIM aligns with the visible From address, and says what to do when it does not. <code>p=reject</code> asks the most; each receiver decides what it applies.</div></td>
           <td class="wt mono">+25</td>
         </tr>
 
         <tr>
           <td><span class="idchip">MX</span></td>
-          <td class="pk">Mail is received and can be filtered.<div class="rub-why">No MX means no inbound mail — and nowhere to apply inbound protection. It anchors the receiving side of the domain.</div></td>
+          <td class="pk">MX records naming hosts that accept mail for the domain.<div class="rub-why">MX shows where the domain receives mail. The grade checks that MX hosts are published, not that they accept or filter mail.</div></td>
           <td class="wt mono">+25</td>
         </tr>
         </table>

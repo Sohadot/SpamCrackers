@@ -228,8 +228,8 @@
     if (score >= 60) return { key: "noise", label: "NOISE", desc: "strong warning signs — treat as spam or phishing" };
     if (score >= 30) return { key: "suspect", label: "SUSPECT", desc: "warning signs found — verify before acting" };
     var note = nonEnglish
-      ? "the rules only read English; this message is mostly in another script, so they could not assess it"
-      : "the English keyword rules found too little to judge — this is not a sign that the message is safe";
+      ? "the rules are written for English and are not validated for other languages; most of this text is outside the Latin alphabet, so they could not assess it"
+      : "the keyword rules (written for English) found too little to judge — this is not a sign that the message is safe";
     return { key: "inconclusive", label: hits ? "WEAK SIGNALS" : "INCONCLUSIVE", desc: note };
   }
 
