@@ -146,6 +146,14 @@ async function measure(domain, opts = {}) {
   const clock = opts.clock || (() => new Date());
   const measuredAt = clock().toISOString();
   const [t, d, m] = await Promise.all(ROLES.map(([, type, nameOf]) => query(nameOf(domain), type, opts)));
+  // The domain itself must exist. NXDOMAIN for _dmarc.<domain> is a normal
+  // "no DMARC record"; NXDOMAIN for the domain's own TXT or MX is not a score
+  // of zero but a domain that is gone, or a resolver that contradicts itself.
+  // Throwing here sends the run down observe.js's abort path: nothing written.
+  if (t.rcode === "NXDOMAIN" || m.rcode === "NXDOMAIN") {
+    if (t.rcode === m.rcode) throw merr("nxdomain", `${domain}: domain does not exist (NXDOMAIN for TXT and MX)`);
+    throw merr("contradictory", `${domain}: TXT ${t.rcode} but MX ${m.rcode}; DNS disagrees on whether the domain exists`);
+  }
   const entry = (r, all, keep) => ({ name: r.name, type: r.type, rcode: r.rcode, answers: all.length, records: all.filter(keep) });
   const evidence = {
     measuredAt,
