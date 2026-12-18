@@ -112,6 +112,38 @@
     return null;
   }
 
+  /* ---------- Observatory lite grade (SPF · DMARC · MX) ---------- */
+
+  // The live Observatory grade for one domain, from its three DoH answers
+  // (null = transport failure). Evidence is checked first with assessEvidence,
+  // so a nonexistent domain, a resolver failure or a partial answer yields
+  // {state, reason} and no score. Only {state:"complete"} carries a score.
+  // The arithmetic is the published Observatory rubric, character for
+  // character (scripts/observatory-core.js derive(); parity is tested).
+  function liteAssess(root, dmarc, mx) {
+    var a = assessEvidence({ root: root, dmarc: dmarc, mx: mx });
+    if (a.state !== "complete") return a;
+    var spf = txtRecords(root).filter(function (t) { return /^v=spf1/i.test(t); })[0];
+    var dmarcRec = txtRecords(dmarc).filter(function (t) { return /v=DMARC1/i.test(t); })[0];
+    var mxCount = answers(mx, 15).filter(function (r) {
+      return String(r.data).replace(/^\d+\s+/, "").replace(/\.$/, "") !== ""; // null MX (RFC 7505) not counted
+    }).length;
+    var s = 0, p = "none";
+    if (spf) s += spf.indexOf("-all") > -1 ? 25 : (spf.indexOf("~all") > -1 ? 18 : 10);
+    if (dmarcRec) { p = ((dmarcRec.match(/p=([a-z]+)/i) || [])[1] || "none").toLowerCase(); s += p === "reject" ? 25 : (p === "quarantine" ? 20 : 10); }
+    if (mxCount) s += 25;
+    var score = Math.round((s / 75) * 100);
+    return { state: "complete", score: score, grade: liteGradeOf(score), dmarc: dmarcRec ? p : "none" };
+  }
+  function liteGradeOf(score) {
+    if (score >= 95) return "A+";
+    if (score >= 85) return "A";
+    if (score >= 70) return "B";
+    if (score >= 50) return "C";
+    if (score >= 30) return "D";
+    return "F";
+  }
+
   /* ---------- domain input ---------- */
 
   // Returns {ok:true, domain} or {ok:false, reason}.
@@ -185,6 +217,7 @@
     answers: answers,
     assessEvidence: assessEvidence,
     findDkim: findDkim,
+    liteAssess: liteAssess,
     normalizeDomain: normalizeDomain,
     analyzeMessage: analyzeMessage,
     messageVerdict: messageVerdict

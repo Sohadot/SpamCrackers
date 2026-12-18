@@ -277,3 +277,92 @@ test("index.html ends both DNS paths in an explicit non-verdict on unexpected er
   assert.match(html, /\}\)\.catch\(function\(\)\{\s*\/\/ Any unexpected processing error[\s\S]{0,200}renderNoVerdict\(d, \{state:"incomplete"/);
   assert.match(html, /try\{ return liteScore\(r\); \}catch\(_\)\{ return null; \}/);
 });
+
+/* ---------- Observatory live grade (SC-01/03 on /observatory/) ---------- */
+
+const obs = require("../observatory-core.js");
+const OK = (...ans) => ({ Status: 0, Answer: ans });
+const TXT = (data) => ({ type: 16, data });
+const MXR = (data) => ({ type: 15, data });
+const NX = { Status: 3 };
+const SERVFAIL = { Status: 2 };
+const NODATA = { Status: 0 };
+
+// The published rubric, fed the same answers through its own classifier.
+function published(root, dmarc, mx) {
+  const res = (j) => ({ statusCode: 200, body: JSON.stringify(j) });
+  const t = obs.classify("a.example", "TXT", res(root));
+  const d = obs.classify("_dmarc.a.example", "TXT", res(dmarc));
+  const m = obs.classify("a.example", "MX", res(mx));
+  const entry = (r, all, keep) => ({ rcode: r.rcode, records: all.filter(keep) });
+  return obs.derive({ queries: {
+    spf: entry(t, obs.txtStrings(t), obs.isSpf),
+    dmarc: entry(d, obs.txtStrings(d), obs.isDmarc),
+    mx: entry(m, m.answer.filter((a) => a.type === 15).map((a) => a.data), () => true),
+  } });
+}
+
+test("Observatory live grade: score, grade and DMARC match the published rubric", () => {
+  const roots = [OK(), OK(TXT("v=spf1 -all")), OK(TXT("v=spf1 include:x ~all")), OK(TXT("v=spf1 ?all")), OK(TXT("google-site-verification=x"), TXT("v=spf1 mx -all"))];
+  const dmarcs = [NX, NODATA, OK(TXT("v=DMARC1; p=reject")), OK(TXT("v=DMARC1; p=quarantine")), OK(TXT("v=DMARC1; p=none")), OK(TXT("v=DMARC1"))];
+  const mxs = [NODATA, OK(MXR("10 mx.a.example.")), OK(MXR("0 ."))];
+  let n = 0;
+  for (const r of roots) for (const d of dmarcs) for (const m of mxs) {
+    const live = T.liteAssess(r, d, m), pub = published(r, d, m);
+    assert.equal(live.state, "complete");
+    assert.deepEqual([live.score, live.grade, live.dmarc], [pub.score, pub.grade, pub.dmarc], JSON.stringify([r, d, m]));
+    n++;
+  }
+  assert.equal(n, 90);
+});
+
+test("Observatory live grade: root NXDOMAIN is 'not found', never a score", () => {
+  const a = T.liteAssess(NX, NX, NX);
+  assert.equal(a.state, "nxdomain");
+  assert.equal(a.score, undefined);
+  assert.equal(a.grade, undefined);
+});
+
+test("Observatory live grade: absent subordinate records are graded as absent, not as failures", () => {
+  // _dmarc.<domain> NXDOMAIN = no DMARC record; MX NODATA = no MX.
+  const a = T.liteAssess(OK(TXT("v=spf1 -all")), NX, NODATA);
+  assert.equal(a.state, "complete");
+  assert.equal(a.dmarc, "none");
+  assert.equal(a.score, 33);
+});
+
+test("Observatory live grade: failed or unusable lookups fail closed", () => {
+  const good = OK(TXT("v=spf1 -all"));
+  const cases = [
+    [null, NX, NODATA, "unavailable"],
+    [SERVFAIL, NX, NODATA, "incomplete"],
+    [{ Status: 0, TC: true }, NX, NODATA, "incomplete"],
+    [{ Answer: [] }, NX, NODATA, "incomplete"],
+    [good, SERVFAIL, NODATA, "incomplete"],
+    [good, null, NODATA, "incomplete"],
+    [good, NX, SERVFAIL, "incomplete"],
+    [good, NX, null, "incomplete"],
+    [good, NX, NX, "incomplete"],                    // root exists, MX says it does not
+    [NX, NX, OK(MXR("10 mx.a.example.")), "incomplete"], // contradictory existence
+  ];
+  for (const [r, d, m, state] of cases) {
+    const a = T.liteAssess(r, d, m);
+    assert.equal(a.state, state, JSON.stringify([r, d, m]));
+    assert.equal(a.score, undefined);
+    assert.equal(typeof a.reason, "string");
+  }
+});
+
+test("Observatory page: every live path goes through the shared, tested grade", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../../observatory/index.html"), "utf8");
+  const core = page.indexOf('<script src="/tool-core.js"></script>');
+  assert.ok(core > -1 && core < page.indexOf("function lite(d)"), "tool-core.js loads before the page script");
+  assert.match(page, /SCTool\.liteAssess\(r\[0\], r\[1\], r\[2\]\)/);
+  assert.match(page, /SCTool\.normalizeDomain\(q\.value\)/);
+  // the old path swallowed DMARC/MX failures as empty answers and ignored Status
+  assert.doesNotMatch(page, /catch\(function\(\)\{return \{\};\}\)/);
+  assert.doesNotMatch(page, /function txt\(j\)|cleanDomain|Preview sandbox/);
+  // fromLive and runAdhoc both use lite(); no other DNS consumer on the page
+  assert.equal((page.match(/dohQuery\(/g) || []).length, 2); // definition + the one call in lite()
+  assert.equal((page.match(/\blite\(d\)/g) || []).length, 3); // definition + fromLive + runAdhoc
+});
