@@ -369,7 +369,7 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
   });
 }
 
-/* ---------- SC-08: the generator never leaves tracked cards half-written ---------- */
+/* ---------- SC-08: generator failure modes (validation before publication; atomic per PNG, not per set) ---------- */
 {
   const os = require("node:os");
   const crypto = require("node:crypto");
@@ -458,6 +458,38 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.root, "scripts/og/renderer.json"), "utf8")), env);
     const leftovers = []; (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (p.endsWith(".part")) leftovers.push(p); } })(s.root);
     assert.deepEqual(leftovers, []);
+    s.done();
+  });
+
+  test("SC-08 generator: a publication I/O failure removes its .part and does not record the renderer", async () => {
+    const s = scratch(), before = s.snap(), k = 4;
+    const blocked = path.join(s.root, cards[k].file);    // a non-empty directory where a PNG should go: rename fails
+    fs.rmSync(blocked); fs.mkdirSync(blocked); fs.writeFileSync(path.join(blocked, "keep"), "x");
+    const rd = fake({ env: { ...recorded, chromium: "test" } });
+    await assert.rejects(gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase }),
+      new RegExp("publishing " + cards[k].file.replace(/[.\/]/g, "\\$&") + " failed; cards before it may already be replaced \\(no rollback\\)"));
+    assert.equal(fs.existsSync(blocked + ".part"), false, ".part removed on a handled failure");
+    assert.equal(hash(path.join(s.root, "scripts/og/renderer.json")), before["scripts/og/renderer.json"], "renderer.json not rewritten");
+    for (const c of cards.slice(k + 1)) assert.equal(hash(path.join(s.root, c.file)), before[c.file], "cards after the failure untouched");
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
+    s.done();
+  });
+
+  test("SC-08 generator: an unidentifiable font fails closed and writes nothing", async () => {
+    assert.throws(() => gen.fontRecord("DejaVu Sans:style=Book", () => { throw new Error("fc-match: not found"); }),
+      /cannot identify font "DejaVu Sans:style=Book".*refusing/);
+    assert.throws(() => gen.fontRecord("DejaVu Sans:style=Book", (cmd) => (cmd === "fc-match" ? "/x/DejaVuSans.ttf" : "")),
+      /no font file or version/);
+    // fontRecord's second parameter is the exec function: never pass it to .map directly (the index would become exec)
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, "scripts/og/generate.js"), "utf8"), /\.map\(fontRecord\)/);
+    const s = scratch(), before = s.snap(), rd = fake();
+    rd.env = async () => gen.fontRecord("DejaVu Sans:style=Book", () => { throw new Error("fc-match: not found"); });
+    await assert.rejects(gen.run({ mode: "write", root: s.root, cards, renderer: rd, recorded, tmpBase: s.tmpBase }), /refusing/);
+    assert.equal(rd.renders, 0);
+    assert.deepEqual(s.snap(), before);
+    assert.equal(rd.closed, 1);
+    assert.deepEqual(fs.readdirSync(s.tmpBase), []);
     s.done();
   });
 

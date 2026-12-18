@@ -16,9 +16,16 @@
  *
  * Exit codes: 0 ok; 1 a layout problem, a render error or (with --check) a
  * PNG that differs from the committed one; 2 (--check) different renderer.
- * Every card is rendered and validated in a temporary directory first; the
- * committed PNGs are replaced only when all 15 are valid, and the temporary
- * directory and the browser are cleaned up on every path. Every card is laid out inside a safe area (64 px from the left and
+ * What is guaranteed: every card is rendered and validated in a temporary
+ * directory first, so a render error, a layout problem or an unknown font
+ * environment leaves the tracked files unchanged. Replacement is then atomic
+ * per PNG (copy to <file>.part, then rename); it is not a multi-file
+ * transaction, so an I/O failure while publishing can leave some cards
+ * replaced and others not (no rollback; rerun the script). A .part file is
+ * removed on a handled failure, and the temporary directory and the browser
+ * are cleaned up on every path.
+ *
+ * Every card is laid out inside a safe area (64 px from the left and
  * right edges, 60 px from the top and bottom), which also keeps all text inside
  * the 2:1 centre crop X uses for large cards (1200x600) and the 1.91:1 crop
  * other platforms use. The script measures every text box and fails if any
@@ -91,8 +98,9 @@ const sameEnv = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Render, validate and (write mode) replace, or (check mode) compare.
 // renderer: { env(): Promise<object>, render(card): Promise<{png: Buffer, problems: string[]}>, close() }
-// Returns { code, problems, mismatches, env }. Never writes a tracked file
-// unless every card rendered and validated; never writes one in check mode.
+// Returns { code, problems, mismatches, env }. Writes no tracked file unless
+// every card rendered and validated; never writes one in check mode. Each PNG
+// is replaced atomically, but the set is not: see the header.
 async function run({ mode, root = ROOT, cards, renderer, recorded, tmpBase = os.tmpdir(), log = () => {} }) {
   const tmp = fs.mkdtempSync(path.join(tmpBase, "og-"));
   try {
@@ -116,11 +124,17 @@ async function run({ mode, root = ROOT, cards, renderer, recorded, tmpBase = os.
       });
       return { code: mismatches.length ? 1 : 0, env, problems: [], mismatches };
     }
-    for (const card of cards) {          // all valid: replace, each via rename
+    for (const card of cards) {          // all valid: replace each PNG via rename (atomic per file only)
       const dest = path.join(root, card.file), part = dest + ".part";
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(path.join(tmp, card.file), part);
-      fs.renameSync(part, dest);
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(path.join(tmp, card.file), part);
+        fs.renameSync(part, dest);
+      } catch (e) {
+        fs.rmSync(part, { force: true });
+        e.message = `publishing ${card.file} failed; cards before it may already be replaced (no rollback): ${e.message}`;
+        throw e;
+      }
     }
     fs.writeFileSync(path.join(root, "scripts/og/renderer.json"), JSON.stringify(env, null, 2) + "\n");
     return { code: 0, env, problems: [], mismatches: [] };
@@ -130,13 +144,16 @@ async function run({ mode, root = ROOT, cards, renderer, recorded, tmpBase = os.
   }
 }
 
-function fontRecord(spec) {
-  const { execFileSync } = require("child_process");
+// Fails closed: an unknown font environment is an error, never a record.
+function fontRecord(spec, exec = require("child_process").execFileSync) {
   try {
-    const file = execFileSync("fc-match", ["-f", "%{file}", spec], { encoding: "utf8" }).trim();
-    const version = execFileSync("fc-query", ["-f", "%{fontversion}", file], { encoding: "utf8" }).trim();
+    const file = String(exec("fc-match", ["-f", "%{file}", spec], { encoding: "utf8" })).trim();
+    const version = String(exec("fc-query", ["-f", "%{fontversion}", file], { encoding: "utf8" })).trim();
+    if (!file || !/^\d+$/.test(version)) throw new Error("no font file or version");
     return { spec, file: path.basename(file), fontversion: version, sha256: sha256(fs.readFileSync(file)) };
-  } catch (e) { return { spec, error: "fontconfig unavailable" }; }
+  } catch (e) {
+    throw new Error(`cannot identify font "${spec}" (${e.message}); refusing to render or record an unknown font environment`);
+  }
 }
 
 function playwrightRenderer() {
@@ -150,7 +167,7 @@ function playwrightRenderer() {
         playwright: require("playwright/package.json").version,
         chromium: browser.version(),
         viewport: `${W}x${H}@1x`,
-        fonts: ["DejaVu Sans:style=Book", "DejaVu Sans:style=Bold", "DejaVu Sans Mono:style=Book", "DejaVu Sans Mono:style=Bold"].map(fontRecord),
+        fonts: ["DejaVu Sans:style=Book", "DejaVu Sans:style=Bold", "DejaVu Sans Mono:style=Book", "DejaVu Sans Mono:style=Bold"].map((spec) => fontRecord(spec)),
       };
     },
     async render(card) {
@@ -183,9 +200,9 @@ async function main() {
   for (const f of r.mismatches) console.error("differs from the committed file: " + f);
   if (r.code === 2) console.error("this environment: " + JSON.stringify(r.env));
   if (r.code === 0) console.log(mode === "check" ? `all ${cards.length} cards match the committed PNGs byte for byte` : `wrote ${cards.length} cards and scripts/og/renderer.json`);
-  else console.error(mode === "write" ? "nothing was written" : "check failed; nothing was written");
+  else console.error(mode === "write" ? "no tracked file was written" : "check failed; nothing was written");
   process.exit(r.code);
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
-module.exports = { html, run, sameEnv, W, H, SAFE };
+module.exports = { html, run, sameEnv, fontRecord, W, H, SAFE };
