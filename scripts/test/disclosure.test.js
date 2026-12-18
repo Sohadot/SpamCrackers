@@ -509,3 +509,17 @@ test("SC-06: rubric rows describe what is read from DNS, not sending, signing or
     assert.equal(cards.find((c) => c.file === "intelligence/og/bec.png").sub, "Payment diversion and impersonation.");
   });
 }
+
+/* ---------- SC-PROM-001: BEC copy does not claim BEC never involves malware ---------- */
+{
+  const ROOT = path.join(__dirname, "../..");
+  test("SC-PROM-001: BEC pillar and glossary qualify malware claims consistently with the lede", () => {
+    const bec = fs.readFileSync(path.join(ROOT, "intelligence/bec/index.html"), "utf8");
+    const glossary = fs.readFileSync(path.join(ROOT, "glossary/index.html"), "utf8");
+    assert.match(bec, /it can occur with or without malware\./, "corrected lede kept");
+    assert.match(bec, /some also use malware\./, "thesis acknowledges malware-assisted BEC");
+    for (const [name, html] of [["bec", bec], ["glossary", glossary]]) {
+      assert.doesNotMatch(html, /carries neither|There is no attachment to sandbox|<h2>Nothing to detonate|[Ii]t carries no malware/, name + ": no categorical no-malware claim");
+    }
+  });
+}
