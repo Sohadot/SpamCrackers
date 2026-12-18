@@ -42,6 +42,28 @@
     return "error";
   }
 
+  // Bind a DoH answer to the question that was asked, as the weekly
+  // measurement does (scripts/observatory-core.js classify()). Returns the
+  // answer unchanged when it is consistent, otherwise an {invalid} marker that
+  // dnsOutcome treats as an error. Non-objects pass through to dnsOutcome.
+  //  - a Question section, when present, must name the queried name and type;
+  //  - NXDOMAIN must not carry records of the queried type.
+  var TYPE = { TXT: 16, MX: 15 };
+  function normName(s) { return String(s).toLowerCase().replace(/\.$/, ""); }
+  function checkAnswer(json, name, type) {
+    if (!json || typeof json !== "object" || Array.isArray(json)) return json;
+    var t = typeof type === "number" ? type : TYPE[type];
+    if (json.Question !== undefined) {
+      var q = Array.isArray(json.Question) ? json.Question[0] : null;
+      if (!q || typeof q !== "object" || normName(q.name) !== normName(name) || q.type !== t)
+        return { invalid: "answer for a different question" };
+    }
+    if (json.Status === RCODE.NXDOMAIN && Array.isArray(json.Answer) &&
+        json.Answer.some(function (a) { return a && a.type === t; }))
+      return { invalid: "NXDOMAIN answer carrying records" };
+    return json;
+  }
+
   // Records of one type from a usable NOERROR answer; [] for anything else.
   function answers(json, type) {
     if (dnsOutcome(json) !== "ok") return [];
@@ -93,6 +115,7 @@
   // Human-readable cause of an unusable answer.
   function statusOf(j) {
     if (j == null) return "no response";
+    if (typeof j === "object" && typeof j.invalid === "string") return j.invalid;
     if (typeof j !== "object" || typeof j.Status !== "number") return "malformed answer";
     if (j.TC === true) return "truncated answer";
     var names = { 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED" };
@@ -213,6 +236,7 @@
   return {
     RCODE: RCODE,
     dnsOutcome: dnsOutcome,
+    checkAnswer: checkAnswer,
     txtRecords: txtRecords,
     answers: answers,
     assessEvidence: assessEvidence,
