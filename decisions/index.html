@@ -355,6 +355,8 @@
   .adr-trade p{color:var(--ink)}
   .adr-trade .adr-k{color:var(--amber)}
   .adr-trade{border-top:1px solid var(--line);padding-top:1.1rem}
+  .adr-note{border-top:1px dashed var(--line);padding-top:1.1rem}
+  .adr-note .adr-k{color:var(--mute)}
   .adr-links{display:flex;gap:1.1rem;flex-wrap:wrap;padding-top:.3rem}
   .adr-links a{font-size:var(--step--1)}
 
@@ -423,6 +425,7 @@
             </ul>
           </div>
           <div class="adr-row adr-trade"><span class="adr-k">Trade-off accepted</span><p>Checks are bounded to what public DNS over HTTPS and the browser allow — most notably the DKIM selector heuristic (ADR-0008). There is no place to persist per-user history.</p></div>
+          <div class="adr-row adr-note" id="adr-0001-note-2026-12-18"><span class="adr-k">Note · 2026-12-18</span><p>The decision stands: no server of ours performs or receives checks. Its shorthand “no storage”, and the trade-off line on per-user history, are narrowed by later practice: the browser keeps the last 8 scanned domains and grades in local storage until cleared, domain lookups are read through Google Public DNS, and waitlist signups go to Formspree. <a class="ilink" href="/methodology/#data-flows">What leaves your browser →</a></p></div>
           <div class="adr-links"><a class="ilink" href="/methodology/">Methodology →</a></div>
         </div>
       </article>

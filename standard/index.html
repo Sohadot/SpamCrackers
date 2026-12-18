@@ -481,7 +481,7 @@
   <div class="wrap narrow">
     <div class="sec-head reveal"><span class="eyebrow">03 · Methodology</span><h2>Transparent, deterministic, private.</h2></div>
     <div class="method reveal">
-      <div class="method-cell"><h3>Live &amp; in-browser</h3><p>Every check runs in your browser over DNS-over-HTTPS against public DNS. No domain, result or email reaches a server — there is none in the loop — and nothing is stored.</p></div>
+      <div class="method-cell"><h3>Live &amp; in-browser</h3><p>Every check is graded in your browser from public DNS, read over DNS-over-HTTPS from Google Public DNS, which receives the domain name queried. No scan is sent to a server of ours. <a class="ilink" href="/methodology/#data-flows">What leaves your browser →</a></p></div>
       <div class="method-cell"><h3>Deterministic</h3><p>The same records always produce the same grade. The rubric and thresholds are published here and fixed within a version.</p></div>
       <div class="method-cell"><h3>Transparent</h3><p>Each result shows the record it read and the exact fix for every gap, mapped to the <a class="ilink" href="/playbook/">Remediation Playbook</a>.</p></div>
       <div class="method-cell"><h3>One honest caveat</h3><p>DKIM is detected against a set of common selectors. A domain using a custom selector may show DKIM as not found even when it is present — the single heuristic in an otherwise exact grade. SPF, DMARC and MX are read directly.</p></div>

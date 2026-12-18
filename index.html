@@ -8,7 +8,7 @@
 <link rel="alternate" type="application/atom+xml" title="SpamCrackers updates" href="/feed.xml" />
 <link rel="author" type="text/plain" href="/humans.txt" />
 <title>SpamCrackers — Free SPF, DKIM &amp; DMARC Checker &amp; Email Signal Standard</title>
-<meta name="description" content="Check any domain's email protection in seconds. SpamCrackers grades SPF, DKIM, DMARC and MX against a transparent A+ to F standard — free, private, and running entirely in your browser." />
+<meta name="description" content="Check any domain's email protection in seconds. SpamCrackers grades SPF, DKIM, DMARC and MX against a transparent A+ to F standard — free, with no account, and graded in your browser." />
 <link rel="canonical" href="https://spamcrackers.com/" />
 <meta name="robots" content="index, follow, max-image-preview:large" />
 <meta name="author" content="SpamCrackers" />
@@ -85,8 +85,8 @@
         },
         {
           "@type": "Question",
-          "name": "Does SpamCrackers store my domain or email?",
-          "acceptedAnswer": { "@type": "Answer", "text": "No. Every check runs entirely in your browser against public DNS. Nothing you enter is sent to a server, logged, or stored — there is no server in the loop." }
+          "name": "What happens to the domains and messages I enter?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Messages you paste are analysed in your browser and never sent anywhere. A domain check reads public DNS records through Google Public DNS (dns.google), which receives the domain name, the record names built from it and your IP address; the homepage registry makes the same lookups for six example domains when you scroll to it. No scan is sent to a server of ours: SpamCrackers runs none for checks. This site keeps your last 8 domains and grades in your browser's local storage so you can re-run them, until you press Clear under the tool. Waitlist signups go to Formspree (formspree.io), the form service that collects them for us. As with any website, the host serving these pages receives standard request data such as your IP address." }
         },
         {
           "@type": "Question",
@@ -438,6 +438,8 @@
   .ledger[hidden]{display:none}
   .ledger-h{font-family:var(--mono);font-size:var(--step--1);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-dim)}
   .ledger-h span{text-transform:none;letter-spacing:0;color:var(--mute)}
+  .ledger-clear{font:inherit;font-size:.9em;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:none;border:1px solid var(--line-strong);border-radius:99px;padding:.2em .8em;margin-left:.4rem;cursor:pointer}
+  .ledger-clear:hover,.ledger-clear:focus-visible{border-color:var(--signal);color:var(--signal)}
   .ledger-row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.8rem}
   .ledger-item{display:inline-flex;align-items:center;gap:.5rem;font-family:var(--mono);font-size:var(--step--1);
     background:transparent;border:1px solid var(--line);border-radius:99px;padding:.35em .9em;cursor:pointer;color:var(--ink-dim);transition:.2s}
@@ -516,6 +518,7 @@
   }
   form.wl input:focus{outline:none;border-color:var(--signal)}
   .wl-note{font-family:var(--mono);font-size:var(--step--1);color:var(--mute);margin-top:1.1rem;min-height:1.2em}
+  .wl-fine{font-size:var(--step--1);color:var(--mute);margin-top:.9rem;max-width:60ch;margin-left:auto;margin-right:auto;line-height:1.5}
   .wl-note.ok{color:var(--signal)}
 
   /* ---------- footer ---------- */
@@ -558,7 +561,6 @@
   </div>
   <div class="hero-readout wrap" aria-hidden="true">
     <span class="probe-hint">↳ move your cursor over the field — it clears the noise</span>
-    <span><span class="live">●</span> LIVE · <span id="cleared">0</span> noise samples cracked</span>
   </div>
 </section>
 
@@ -656,7 +658,7 @@
               <button class="chip" type="button" data-domain="example.com">example.com</button>
             </div>
             <button class="btn btn-primary lab-run" id="rundomain" type="button">▶ Run the crack</button>
-            <p class="lab-fine">Live DNS lookups over DoH. Read-only — we never touch your mail.</p>
+            <p class="lab-fine">Live DNS lookups over DoH: the domain name is sent to Google Public DNS (dns.google). Read-only — we never touch your mail.</p>
           </div>
           <!-- MESSAGE MODE -->
           <div class="panel" id="panel-message" hidden>
@@ -668,6 +670,7 @@
               <button class="chip" type="button" data-sample="ham">✓ real mail</button>
             </div>
             <button class="btn btn-primary lab-run" id="run" type="button">▶ Run the crack</button>
+            <p class="lab-fine">Analysed in your browser. The message is never sent or stored.</p>
           </div>
         </div>
         <div class="lab-out" id="out">
@@ -711,7 +714,7 @@
       </div>
     </div>
     <p class="reveal" style="margin-top:2.4rem;color:var(--ink-dim);max-width:64ch">Graded below an A? Every gap has a fix. The <a class="ilink" href="/playbook/">Remediation Playbook</a> walks you through SPF, DKIM, DMARC and MX step by step — with example records and the exact abuse each one shuts down.</p>
-    <p class="std-trust reveal"><b>Sovereign by design.</b> Every check runs entirely inside your browser, straight against public DNS. No domain you test, no result, and no email you paste ever reaches our servers — because there are none in the loop. Nothing is logged, stored, or sold. Your signal stays yours.</p>
+    <p class="std-trust reveal"><b>What leaves your browser.</b> Messages you paste are analysed in your browser and never sent anywhere. A domain check reads public records through Google Public DNS, which receives the domain name; no scan is sent to a server of ours. Your recent scans stay in this browser until you clear them. <a class="ilink" href="/methodology/#data-flows">Every data flow →</a></p>
   </div>
 </section>
 
@@ -746,8 +749,8 @@
         <div class="faq-a">Under <a class="ilink" href="#standard">the SpamCrackers Standard</a>, an <b>A</b> (85 or above) means your domain is armored: a valid SPF hard-fail policy, a published DKIM key, and an enforced DMARC policy. Anything graded C or below leaves gaps a spoofer can exploit.</div>
       </details>
       <details class="faq-item">
-        <summary>Does SpamCrackers store my domain or email?</summary>
-        <div class="faq-a">No. Every check runs entirely in your browser against public DNS. Nothing you enter is sent to a server, logged, or stored — there is no server in the loop. See <a class="ilink" href="#standard">the Standard</a> for how this works.</div>
+        <summary>What happens to the domains and messages I enter?</summary>
+        <div class="faq-a">Messages you paste are analysed in your browser and never sent anywhere. A domain check reads public DNS records through Google Public DNS (<code>dns.google</code>), which receives the domain name, the record names built from it and your IP address; the homepage registry makes the same lookups for six example domains when you scroll to it. No scan is sent to a server of ours: SpamCrackers runs none for checks. This site keeps your last 8 domains and grades in your browser's local storage so you can re-run them, until you press Clear under the tool. Waitlist signups go to Formspree (<code>formspree.io</code>), the form service that collects them for us. As with any website, the host serving these pages receives standard request data such as your IP address. Full details: <a class="ilink" href="/methodology/#data-flows">Methodology → What leaves your browser</a>.</div>
       </details>
       <details class="faq-item">
         <summary>How do I fix a low grade?</summary>
@@ -772,6 +775,7 @@
       <button class="btn btn-primary" type="submit">Reserve my spot</button>
     </form>
     <div class="wl-note mono" id="wlnote" role="status" aria-live="polite"></div>
+    <p class="wl-fine mono">Signups go to Formspree (formspree.io), the form service that collects them for us. This page keeps no copy of your address in your browser's storage.</p>
   </div>
 </section>
 
@@ -838,7 +842,6 @@
   var chars = "▚▞▟▙░▒▓█<>/\\|=+*#@$%&?!01xX".split("");
   var cols, rows, cell = 20, grid=[], W=0, H=0, dpr=Math.min(window.devicePixelRatio||1,2);
   var mouse = {x:-9999,y:-9999,active:false};
-  var clearedCount = 0, clearedEl = document.getElementById("cleared");
 
   function sizeCanvas(){
     var hero = canvas.parentElement;
@@ -875,9 +878,7 @@
           var dx = px+cell/2 - mouse.x, dy = py+cell/2 - mouse.y;
           var d = Math.sqrt(dx*dx+dy*dy);
           if(d < radius){
-            var wasClear = g.clarity;
             g.clarity = Math.min(1, g.clarity + (1 - d/radius)*0.18);
-            if(wasClear < 0.5 && g.clarity >= 0.5){ clearedCount++; }
           }
         }
         g.clarity *= 0.965; // decay back to noise
@@ -905,7 +906,6 @@
       }
     }
     ctx.globalAlpha = 1;
-    if(clearedEl){ clearedEl.textContent = clearedCount.toLocaleString(); }
     if(!reduce) requestAnimationFrame(draw);
   }
 
@@ -1251,7 +1251,10 @@
     if(!l.length){ ledgerEl.hidden=true; return; }
     ledgerEl.hidden=false; ledgerEl.innerHTML="";
     var h=document.createElement("div"); h.className="ledger-h";
-    h.innerHTML='Session ledger — <span>your recent scans, stored only in this browser</span>';
+    h.innerHTML='Recent scans — <span>your last 8 domains and grades, kept in this browser\'s local storage until you clear them</span> ';
+    var clr=document.createElement("button"); clr.type="button"; clr.className="ledger-clear"; clr.id="ledger-clear"; clr.textContent="Clear";
+    clr.addEventListener("click", function(){ try{ localStorage.removeItem("sc_ledger"); }catch(_){} renderLedger(); });
+    h.appendChild(clr);
     ledgerEl.appendChild(h);
     var row=document.createElement("div"); row.className="ledger-row";
     l.forEach(function(x){
@@ -1341,28 +1344,26 @@
   })();
 
   /* ---------- waitlist ---------- */
+  // Earlier versions kept a local copy of submitted addresses; remove it.
+  try{ localStorage.removeItem("sc_waitlist"); }catch(_){}
   var wl = document.getElementById("wl"), email=document.getElementById("email"), note=document.getElementById("wlnote");
   wl.addEventListener("submit", function(e){
     e.preventDefault();
     var val = email.value.trim();
     var ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
     if(!ok){ note.className="wl-note mono"; note.textContent="✕ that doesn't look like an email — check and try again."; return; }
-    var list = [];
-    try{ list = JSON.parse(localStorage.getItem("sc_waitlist")||"[]"); }catch(_){}
-    if(list.indexOf(val)===-1){ list.push(val); }
-    try{ localStorage.setItem("sc_waitlist", JSON.stringify(list)); }catch(_){}
     if(WAITLIST_ENDPOINT){
       note.className="wl-note mono"; note.textContent="→ reserving your spot…";
       var btn = wl.querySelector("button[type=submit]"); if(btn) btn.disabled = true;
       fetch(WAITLIST_ENDPOINT, {method:"POST", headers:{"Content-Type":"application/json", "Accept":"application/json"}, body:JSON.stringify({email:val, source:"spamcrackers.com", _subject:"🎯 New SpamCrackers waitlist signup"})})
         .then(function(r){ if(!r.ok) throw new Error("bad status"); return r; })
-        .then(function(){ note.className="wl-note mono ok"; note.textContent="✓ spot reserved — we'll be in touch. You're on the list."; email.value=""; })
-        .catch(function(){ note.className="wl-note mono"; note.textContent="✕ couldn't reach the list right now — please try again in a moment."; })
+        .then(function(){ note.className="wl-note mono ok"; note.textContent="✓ received — you're on the list."; email.value=""; })
+        .catch(function(){ note.className="wl-note mono"; note.textContent="✕ not confirmed — the list couldn't be reached or returned an error, so your signup may not have been recorded. Please try again in a moment."; })
         .then(function(){ if(btn) btn.disabled = false; });
     } else {
-      note.className="wl-note mono ok";
-      note.textContent="✓ spot reserved — saved to this browser. You're #"+list.length+" in the queue.";
-      email.value="";
+      // No endpoint configured: say so; never pretend a signup was recorded.
+      note.className="wl-note mono";
+      note.textContent="✕ signups are closed right now — your address was not sent or saved.";
     }
   });
 })();

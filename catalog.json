@@ -95,7 +95,7 @@
     {
       "id": "decisions",
       "title": "Architecture Decision Record",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "url": "https://spamcrackers.com/decisions/",
       "license": "CC-BY-4.0"
     }
