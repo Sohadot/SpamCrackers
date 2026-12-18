@@ -97,7 +97,13 @@ const CSP = (s) => (s.match(/http-equiv="Content-Security-Policy" content="([^"]
 test("SC-04: no new network destinations (CSP connect-src and fetch targets unchanged)", () => {
   assert.match(CSP(index), /connect-src 'self' https:\/\/dns\.google https:\/\/formspree\.io;/);
   const targets = [...index.matchAll(/fetch\(\s*("https?:[^"]+"|[A-Z_]+)/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(targets)].sort(), ['"https://dns.google/resolve?name="', "WAITLIST_ENDPOINT"].sort());
+  assert.deepEqual([...new Set(targets)].sort(), ["WAITLIST_ENDPOINT"]);
+  // DNS lookups go through tool-core.js, whose only network target is Google Public DNS
+  const core = fs.readFileSync(path.join(__dirname, "../../tool-core.js"), "utf8");
+  assert.deepEqual([...new Set(core.match(/https?:\/\/[^\s"')]+/g))], ["https://dns.google/resolve"]);
+  assert.match(core, /p = fetchFn\(DOH_URL \+ "\?name=" \+ encodeURIComponent\(name\) \+ "&type=" \+ type, init\);/);
+  assert.equal((core.match(/fetchFn\(/g) || []).length, 1);
+  assert.match(index, /function dohQuery\(name, type\)\{ return SCTool\.dohQuery\(name, type\); \}/);
   assert.match(index, /var WAITLIST_ENDPOINT = "https:\/\/formspree\.io\/f\//);
 });
 

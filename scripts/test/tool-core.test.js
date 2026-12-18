@@ -363,7 +363,7 @@ test("Observatory page: every live path goes through the shared, tested grade", 
   assert.doesNotMatch(page, /catch\(function\(\)\{return \{\};\}\)/);
   assert.doesNotMatch(page, /function txt\(j\)|cleanDomain|Preview sandbox/);
   // fromLive and runAdhoc both use lite(); no other DNS consumer on the page
-  assert.equal((page.match(/dohQuery\(/g) || []).length, 2); // definition + the one call in lite()
+  assert.equal((page.match(/dohQuery\(/g) || []).length, 3); // definition (delegating to SCTool.dohQuery) + the one call in lite()
   assert.equal((page.match(/\blite\(d\)/g) || []).length, 3); // definition + fromLive + runAdhoc
 });
 
@@ -427,8 +427,10 @@ test("pages: every DoH answer is bound to its question, and only the latest run 
   const home = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
   const obsPage = fs.readFileSync(path.join(__dirname, "../../observatory/index.html"), "utf8");
   for (const [label, page] of [["home", home], ["observatory", obsPage]]) {
-    assert.equal((page.match(/https:\/\/dns\.google\/resolve\?name=/g) || []).length, 1, label + ": one DoH call site");
-    assert.match(page, /\.then\(function\(j\)\{ return SCTool\.checkAnswer\(j, name, type\); \}\)/, label);
+    // the page has no DoH call of its own: it uses the shared, bounded lookup
+    assert.equal((page.match(/dns\.google\/resolve/g) || []).length, 0, label + ": no own DoH call site");
+    assert.match(page, /function dohQuery\(name, ?type\)\{ return SCTool\.dohQuery\(name, ?type\); \}/, label);
+    assert.doesNotMatch(page, /\bfetch\("https:\/\/dns/, label);
   }
   // homepage lab: animation and domain lookups carry a run ticket
   assert.match(home, /var my=\+\+runSeq;/);
@@ -679,4 +681,123 @@ test("SPF parity: residual cases score the same in the weekly derive and the liv
     const live = T.liteAssess(OK(TXT(rec)), NX, mx), pub = published(OK(TXT(rec)), NX, mx);
     assert.deepEqual([live.score, live.grade, live.spf], [pub.score, pub.grade, pub.spf], JSON.stringify(rec));
   }
+});
+
+// =========================================================================
+// PR3: bounded DNS lookups and a deep link that never overrides the visitor
+// =========================================================================
+function fakeTimers() {
+  const t = { pending: new Map(), cleared: 0, n: 0 };
+  t.setTimeout = (fn, ms) => { const id = ++t.n; t.pending.set(id, { fn, ms }); return id; };
+  t.clearTimeout = (id) => { if (t.pending.delete(id)) t.cleared++; };
+  t.fire = () => { for (const [id, x] of [...t.pending]) { t.pending.delete(id); x.fn(); } };
+  return t;
+}
+function fakeAC() {
+  const made = [];
+  function AC() { this.aborted = false; this.signal = { owner: this }; made.push(this); }
+  AC.prototype.abort = function () { this.aborted = true; };
+  AC.made = made;
+  return AC;
+}
+const never = () => new Promise(() => {});
+const jsonRes = (j, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => j });
+const goodTxt = { Status: 0, Question: [{ name: "a.example.", type: 16 }], Answer: [{ name: "a.example.", type: 16, data: "\"v=spf1 -all\"" }] };
+
+test("DNS lookup: a hung request is abandoned at the time limit and aborted", async () => {
+  const timers = fakeTimers(), AC = fakeAC();
+  let url, init;
+  const p = T.dohQuery("a.example", "TXT", { fetch: (u, i) => { url = u; init = i; return never(); }, timeoutMs: 8000, AbortController: AC, ...timers });
+  assert.equal(url, "https://dns.google/resolve?name=a.example&type=TXT");
+  assert.equal(init.headers.accept, "application/dns-json");
+  assert.equal(init.signal, AC.made[0].signal);
+  assert.equal([...timers.pending.values()][0].ms, 8000);
+  timers.fire();
+  await assert.rejects(p, /dns timeout after 8000ms/);
+  assert.equal(AC.made[0].aborted, true);
+});
+
+test("DNS lookup: a response whose body never arrives also times out", async () => {
+  const timers = fakeTimers();
+  const p = T.dohQuery("a.example", "TXT", { fetch: async () => ({ ok: true, status: 200, json: never }), AbortController: null, ...timers });
+  await new Promise((r) => setImmediate(r));
+  timers.fire();
+  await assert.rejects(p, /dns timeout/);
+});
+
+test("DNS lookup: a prompt answer is checked and clears its timer; a late answer cannot revive a timed-out lookup", async () => {
+  const timers = fakeTimers();
+  const ok = await T.dohQuery("a.example", "TXT", { fetch: async () => jsonRes(goodTxt), AbortController: null, ...timers });
+  assert.deepEqual(ok, goodTxt);
+  assert.equal(timers.cleared, 1);
+  assert.equal(timers.pending.size, 0);
+
+  const t2 = fakeTimers();
+  let release;
+  const p = T.dohQuery("a.example", "TXT", { fetch: () => new Promise((r) => { release = r; }), AbortController: null, ...t2 });
+  t2.fire();
+  release(jsonRes(goodTxt));
+  await assert.rejects(p, /dns timeout/);
+});
+
+test("DNS lookup: transport errors, non-2xx and mismatched answers never become evidence", async () => {
+  const timers = () => ({ ...fakeTimers(), AbortController: null });
+  await assert.rejects(T.dohQuery("a.example", "TXT", { fetch: async () => { throw new TypeError("network"); }, ...timers() }), /network/);
+  await assert.rejects(T.dohQuery("a.example", "TXT", { fetch: () => { throw new TypeError("sync"); }, ...timers() }), /sync/);
+  await assert.rejects(T.dohQuery("a.example", "TXT", { fetch: async () => jsonRes({}, 503), ...timers() }), /dns 503/);
+  const other = await T.dohQuery("b.example", "TXT", { fetch: async () => jsonRes(goodTxt), ...timers() });
+  assert.equal(other.invalid, "answer for a different question");
+  // a timed-out lookup is null evidence to the grades: no score
+  assert.equal(T.liteAssess(null, NX, NODATA).state, "unavailable");
+});
+
+test("DNS lookup: browser and weekly measurement share the time limit and the resolver", () => {
+  assert.equal(T.DNS_TIMEOUT_MS, 8000);
+  assert.equal(T.DOH_URL, obs.RESOLVER);
+  assert.match(obs.httpsTransport.toString(), /timeoutMs = 8000/);
+});
+
+test("deep link: the delayed run only happens if the visitor did nothing in the meantime", () => {
+  const s = { seq: 3, rev: 0, value: "a.example", mode: "domain" };
+  const now = (o) => ({ seq: 3, rev: 0, value: "a.example", mode: "domain", ...o });
+  assert.equal(T.deepLinkMayRun(s, now({})), true);                          // untouched link runs
+  assert.equal(T.deepLinkMayRun(s, now({ seq: 4 })), false);                 // another check started
+  assert.equal(T.deepLinkMayRun(s, now({ value: "b.example", rev: 1 })), false); // field edited
+  assert.equal(T.deepLinkMayRun(s, now({ rev: 2 })), false);                 // edited, then restored
+  assert.equal(T.deepLinkMayRun(s, now({ mode: "message", rev: 1 })), false);   // tab switched
+  assert.equal(T.deepLinkMayRun(s, now({ rev: 2 })), false);                 // tab round trip
+  assert.equal(T.deepLinkMayRun(s, now({ value: "b.example" })), false);     // backstop: value
+  assert.equal(T.deepLinkMayRun(s, now({ mode: "message" })), false);        // backstop: tab
+  assert.equal(T.deepLinkMayRun(s, now({ rev: undefined })), false);         // no revision, no run
+  assert.equal(T.deepLinkMayRun(null, now({})), false);
+});
+
+test("homepage: the deep link checks the visitor's intent before it scrolls or runs", () => {
+  const home = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  const i = home.indexOf("var scheduled={seq:runSeq, rev:intentRev, value:domainInput.value, mode:currentMode};");
+  assert.ok(i > -1);
+  const body = home.slice(i, home.indexOf("}, 500);", i));
+  const guard = body.indexOf("if(!SCTool.deepLinkMayRun(scheduled, {seq:runSeq, rev:intentRev, value:domainInput.value, mode:currentMode})) return;");
+  assert.ok(guard > -1 && guard < body.indexOf("scrollIntoView") && guard < body.indexOf("runDomain();"));
+  assert.match(home, /function switchTab\(mode\)\{\n    currentMode=mode;/);
+  // the visitor's own actions bump the revision; programmatic switchTab does not
+  assert.match(home, /domainInput\.addEventListener\("input", function\(\)\{ intentRev\+\+; \}\);/);
+  assert.match(home, /tab\.addEventListener\("click", function\(\)\{ if\(tab\.dataset\.mode!==currentMode\) intentRev\+\+; switchTab\(tab\.dataset\.mode\); \}\);/);
+  const sw = home.slice(home.indexOf("function switchTab(mode){"), home.indexOf("}", home.indexOf("function switchTab(mode){") + 60));
+  assert.doesNotMatch(sw, /intentRev/);
+});
+
+test("Methodology states the lookup time limit and the deep-link rule", () => {
+  const m = fs.readFileSync(path.join(__dirname, "../../methodology/index.html"), "utf8");
+  assert.match(m, /id="timeout"><dt>Time limit<\/dt><dd>Each individual lookup attempt must answer within 8 seconds/);
+  assert.match(m, /This is not a limit on a whole scan, and the weekly measurement may retry an attempt \(up to 3 tries\)/);
+  assert.match(m, /if one selector returns a key, a failed lookup on another selector does not matter/);
+  assert.match(m, /even if you then undid the edit\) or switched tab \(even if you switched back\)/);
+  // and the code does what the text says about DKIM
+  const okRoot = OK(TXT("v=spf1 -all")), dm = OK(TXT("v=DMARC1; p=reject")), mx = OK(MXR("10 mx.a.example."));
+  const key = OK(TXT("v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA"));
+  assert.equal(T.assessEvidence({ root: okRoot, dmarc: dm, mx, dkim: [key, null] }).state, "complete");
+  assert.equal(T.assessEvidence({ root: okRoot, dmarc: dm, mx, dkim: [NX, null] }).state, "incomplete");
+  assert.equal(T.assessEvidence({ root: okRoot, dmarc: dm, mx: null, dkim: [key] }).state, "incomplete");
+  assert.equal(T.DNS_TIMEOUT_MS / 1000, 8);
 });
