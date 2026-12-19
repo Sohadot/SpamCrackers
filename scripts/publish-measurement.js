@@ -204,6 +204,12 @@ async function publish(env, deps, limits = {}) {
   // measurement. Nothing from the target is merged into production and no
   // ref other than the new attempt branch is written. If the target moves
   // after this pin, the PR is behind and is closed (never updated).
+  // Trusted code isolation: this job must be running from the checkout of the
+  // workflow's own revision, and it returns there (detached) after building
+  // the branch, so the later "open" step executes that revision's scripts,
+  // never the target tip's (the canary's scripts may be older).
+  const trusted = git(["rev-parse", "HEAD"]).trim();
+  if (trusted !== workflowSha) throw new PublishError(`NOT published: the checkout is at ${trusted}, not the workflow revision ${workflowSha}; nothing written`);
   let baseSha = null;
   try { const r = json([`repos/${R}/git/ref/heads/${base}`]); baseSha = r && r.ref === `refs/heads/${base}` && r.object && r.object.sha; }
   catch (e) { baseSha = null; }
@@ -228,6 +234,8 @@ async function publish(env, deps, limits = {}) {
     throw new PublishError(`NOT published: on the pinned ${base} tip the commit would change ${onTip.map((c) => c.join(" ")).join("; ") || "nothing"}, not exactly the measured files; nothing pushed`);
   try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
   catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${String(e.message).split("\n")[0]}); no PR opened, nothing overwritten.`); }
+  git(["checkout", "-q", "--detach", workflowSha]); // back to the trusted revision for every later step
+  if (git(["rev-parse", "HEAD"]).trim() !== workflowSha) throw new PublishError(`NOT published: could not return the checkout to the workflow revision ${workflowSha}; no record written, no PR opened`);
   // the inventory may have changed while we measured and pushed: check again
   // (the pushed branch is left in place as evidence; it is never deleted)
   reconcile(`after pushing ${branch}, before opening a PR`);
@@ -238,10 +246,13 @@ async function publish(env, deps, limits = {}) {
   if (stage === "prepare") return { published: false, prepared: true, branch, head, baseSha, artifactName: name };
   } else {
     // ---- open: the prepared state must be exactly what was recorded ----
-    head = git(["rev-parse", "HEAD"]).trim();
-    if (String(env.PREPARED_HEAD || "") !== head) throw new PublishError(`NOT published: prepared head ${JSON.stringify(env.PREPARED_HEAD)} is not the checked-out ${head}`);
+    // this step must be executing the trusted revision, not the target tip
+    const running = git(["rev-parse", "HEAD"]).trim();
+    if (running !== workflowSha) throw new PublishError(`NOT published: the checkout is at ${running}, not the workflow revision ${workflowSha}; refusing to open a PR from untrusted code`);
+    try { head = git(["rev-parse", "--verify", `refs/heads/${branch}`]).trim(); } catch { head = ""; }
+    if (String(env.PREPARED_HEAD || "") !== head) throw new PublishError(`NOT published: prepared head ${JSON.stringify(env.PREPARED_HEAD)} is not the prepared branch head ${JSON.stringify(head)}`);
     const baseSha = String(env.PREPARED_BASE_SHA || "");
-    const par = SHA40.test(baseSha) ? parentsOf("HEAD") : [];
+    const par = SHA40.test(baseSha) ? parentsOf(head) : [];
     if (par.length !== 2 || par[0] !== head || par[1] !== baseSha) throw new PublishError(`NOT published: prepared head ${head} is not a single commit on the prepared ${base} tip ${JSON.stringify(baseSha)}`);
     let rec = null;
     try { rec = readFile(provFile); } catch { rec = null; }

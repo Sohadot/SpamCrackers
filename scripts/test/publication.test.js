@@ -403,8 +403,12 @@ function fakeWorld(o = {}) {
       w.gitCalls.push(args.join(" "));
       if (o.gitHook) { const r = o.gitHook(args, w); if (r !== undefined) { if (r instanceof Error) throw r; return r; } }
       if (args[0] === "status") return o.noChange ? "" : " M observatory/latest.json\n";
-      if (args[0] === "checkout" && args[1] === "-b") { w.onBranch = true; w.branchBase = args[3]; return ""; }
-      if (args[0] === "rev-parse") return w.onBranch ? "h1\n" : "meas\n";
+      if (w.HEAD === undefined) w.HEAD = o.startHead || WSHA;
+      if (args[0] === "checkout" && args[1] === "-b") { w.onBranch = true; w.branchBase = args[3]; w.HEAD = args[3]; return ""; }
+      if (args[0] === "checkout" && args.includes("--detach")) { w.HEAD = o.detachTo || args[args.length - 1]; return ""; }
+      if (args.includes("commit")) { w.HEAD = w.onBranch ? "h1" : "meas"; return ""; }
+      if (args[0] === "rev-parse" && args[1] === "--verify") { if (!w.onBranch) throw new Error("fatal: Needed a single revision"); return "h1\n"; }
+      if (args[0] === "rev-parse") return w.HEAD + "\n";
       if (args[0] === "diff") return o.staged || "M\tobservatory/latest.json\n";
       if (args[0] === "rev-list") return `h1 ${w.branchBase || o.preparedBase || TIP}\n`;
       if (args[0] === "push" && o.pushFails) throw new Error("! [rejected] HEAD -> x (fetch first)\nerror: failed to push some refs");
@@ -1210,7 +1214,7 @@ const openRefusals = [
   ["no artifact id (upload not confirmed)", { ARTIFACT_ID: "" }, /provenance artifact upload not confirmed .*no PR opened/],
   ["a malformed artifact id", { ARTIFACT_ID: "99; rm" }, /upload not confirmed/],
   ["no artifact digest", { ARTIFACT_DIGEST: "" }, /upload not confirmed/],
-  ["a prepared head that is not checked out", { PREPARED_HEAD: "h9" }, /prepared head "h9" is not the checked-out h1/],
+  ["a prepared head that is not the prepared branch head", { PREPARED_HEAD: "h9" }, /prepared head "h9" is not the prepared branch head "h1"/],
 ];
 for (const [label, e, re] of openRefusals) {
   test(`open refuses ${label}: no PR`, async () => {
@@ -1360,7 +1364,7 @@ function realGitDeps(r, base, extra = {}) {
     readFile: (p) => { if (p in files) return files[p]; return fs.readFileSync(path.join(r.work, p), "utf8"); },
     writeFile: (p, d) => { files[p] = d; }, setOutput: (k, v) => { outputs[k] = v; }, log: () => {}, sleep: async () => {}, now: () => 0, fetchBytes: async () => Buffer.alloc(0),
   };
-  return { deps, files, outputs, calls, env: { ...ENV, PUBLISH_STAGE: "prepare", PUBLISH_BASE: base, ARTIFACT_ID: "", ARTIFACT_DIGEST: "" } };
+  return { deps, files, outputs, calls, env: { ...ENV, PUBLISH_STAGE: "prepare", PUBLISH_BASE: base, ARTIFACT_ID: "", ARTIFACT_DIGEST: "", GITHUB_WORKFLOW_SHA: r.main } };
 }
 
 test("pinned tip (real git, live divergent shape): canary publication is built on the canary tip, contains it, adds only the measurement", async () => {
@@ -1388,6 +1392,13 @@ test("pinned tip (real git, live divergent shape): canary publication is built o
     const rec = JSON.parse(x.files[path.join("/prov", "provenance.json")]);
     assert.equal(rec.baseSha, r.canary); assert.equal(rec.headSha, head); assert.equal(rec.base, "observatory-canary");
     assert.equal(x.outputs["base-sha"], r.canary);
+    // trusted code isolation: after prepare the checkout is back on the workflow
+    // revision (main), so the open step runs main's scripts, not the canary's
+    assert.equal(G(r.work, "rev-parse", "HEAD"), r.main);
+    assert.equal(fs.readFileSync(path.join(r.work, "scripts/x.js"), "utf8"), "2\n");
+    assert.equal(G(r.work, "status", "--porcelain"), "");
+    // ...and the open stage finds the prepared head by its branch, from that trusted checkout
+    assert.equal(G(r.work, "rev-parse", "--verify", `refs/heads/${branch}`), head);
 
     // the trusted policy accepts this exact graph (files and parents from real git)
     const files = G(r.origin, "diff", "--name-status", "--no-renames", r.canary, head).split("\n").map((l) => { const [st, f] = l.split("\t"); return { filename: f, status: st === "A" ? "added" : "modified" }; });
@@ -1396,8 +1407,8 @@ test("pinned tip (real git, live divergent shape): canary publication is built o
       authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", authorId: BOT_USER_ID, createdAt: "2026-12-25T07:00:00Z",
       body: `Run 4242, attempt 1, base observatory-canary, measured ${MD}.\n\nProvenance artifact 99.` };
     const arch = zipOf([{ name: "provenance.json", data: x.files[path.join("/prov", "provenance.json")] }]);
-    const prov = genuineProv(pr, { archive: arch, art: { created_at: "2026-12-25T06:59:00Z", expires_at: "2026-12-26T06:59:00Z" } });
-    const run = { id: 4242, head_sha: WSHA, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "workflow_dispatch", status: "in_progress",
+    const prov = genuineProv(pr, { archive: arch, art: { created_at: "2026-12-25T06:59:00Z", expires_at: "2026-12-26T06:59:00Z", workflow_run: { id: 4242, head_sha: r.main, repository_id: REPO_ID } } });
+    const run = { id: 4242, head_sha: r.main, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "workflow_dispatch", status: "in_progress",
       conclusion: null, head_branch: "main", run_attempt: 1, run_started_at: "2026-12-25T06:17:00Z", display_title: "observatory publish -> observatory-canary" };
     const v = evaluate(pr, files, { base: at(r.canary), head: at(head) }, run, { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", repo: REPO,
       now: Date.parse("2026-12-25T08:00:00Z"), provenance: prov, enumeration: { complete: true, expected: files.length } });
@@ -1592,4 +1603,29 @@ test("policy CLI: a commit answer for another SHA is not trusted -> failure", ()
   const fx = genuineFixture(plus()); fx.commit = { sha: "00".repeat(20), parents: [{ sha: TIP }] };
   const r = runPolicyCli(fx);
   assert.equal(r.status, 1); assert.match(r.out, /parent \(unreadable\)/);
+});
+
+test("trusted code: prepare refuses a checkout that is not the workflow revision; nothing written", async () => {
+  const w = fakeWorld({ startHead: "aa".repeat(20) });
+  await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM), /checkout is at a{40}, not the workflow revision/);
+  noWrites(w); assert.deepEqual(w.files, {});
+});
+test("trusted code: prepare returns the checkout to the workflow revision after pushing, before writing the record", async () => {
+  const w = fakeWorld();
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  assert.equal(w.HEAD, WSHA);
+  const i = w.gitCalls.findIndex((c) => c.startsWith("push")), j = w.gitCalls.indexOf(`checkout -q --detach ${WSHA}`);
+  assert.ok(i >= 0 && j > i, w.gitCalls.join(" | "));
+});
+test("trusted code: if the checkout cannot return to the workflow revision, no record and no PR", async () => {
+  const w = fakeWorld({ detachTo: "aa".repeat(20) });
+  await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM), /could not return the checkout to the workflow revision/);
+  assert.deepEqual(w.files, {}); assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+});
+test("trusted code: open refuses to run from anything but the workflow revision (e.g. a checkout left on the target tip)", async () => {
+  const w = fakeWorld();
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  w.HEAD = TIP;
+  await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP }, w.deps, LIM), /refusing to open a PR from untrusted code/);
+  assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
 });
