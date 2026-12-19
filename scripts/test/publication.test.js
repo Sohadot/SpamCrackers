@@ -307,6 +307,8 @@ test("trust: required check names stay stable (ruleset matches by name)", () => 
 // =========================================================================
 // 4. publication driver against a fake GitHub
 // =========================================================================
+const BASE_LATEST = JSON.stringify({ measuredDate: BASE_D }) + "\n";
+const BASE_CATALOG = (() => { const c = JSON.parse(rd("catalog.json")); c.generated = BASE_D; c.datasets.find((d) => d.id === "observatory").version = BASE_D; return JSON.stringify(c, null, 2) + "\n"; })();
 const LATEST = Buffer.from(JSON.stringify({ measuredDate: D, generated: "2026-11-09T12:00:00.000Z" }, null, 2) + "\n");
 function fakeWorld(o = {}) {
   const w = {
@@ -409,8 +411,20 @@ function fakeWorld(o = {}) {
       if (args.includes("commit")) { w.HEAD = w.onBranch ? "h1" : "meas"; return ""; }
       if (args[0] === "rev-parse" && args[1] === "--verify") { if (!w.onBranch) throw new Error("fatal: Needed a single revision"); return "h1\n"; }
       if (args[0] === "rev-parse") return w.HEAD + "\n";
-      if (args[0] === "diff") return o.staged || "M\tobservatory/latest.json\n";
-      if (args[0] === "show") return o.showLatest !== undefined ? o.showLatest : LATEST.toString();
+      if (args[0] === "diff" && args.includes("--cached")) return o.staged || "M\tobservatory/latest.json\n";
+      if (args[0] === "diff") return o.onTip !== undefined ? o.onTip : [...(w.branchFiles || [])].sort().map((f) => `${/\/(history|evidence)\//.test(f) ? "A" : "M"}\t${f}`).join("\n") + "\n";
+      if (args[0] === "checkout" && args.includes("--") && w.onBranch) { w.branchFiles = new Set([...(w.branchFiles || []), ...args.slice(args.indexOf("--") + 1)]); return ""; }
+      if (args[0] === "add" && w.onBranch) { w.branchFiles = new Set([...(w.branchFiles || []), ...args.slice(args.indexOf("--") + 1)]); return ""; }
+      if (args[0] === "ls-tree") return o.lsTree ? o.lsTree(args[args.length - 1]) : "";
+      if (args[0] === "show") {
+        const [ref, file] = args[1].split(/:(.*)/s);
+        const measuredSide = ref === "meas" || ref === "h1";
+        if (file === "observatory/latest.json") return measuredSide ? (ref === "h1" && o.showLatest !== undefined ? o.showLatest : (o.measuredLatest !== undefined ? o.measuredLatest : LATEST.toString())) : (o.baseLatest !== undefined ? o.baseLatest : BASE_LATEST);
+        if (file === "catalog.json") { if (o.baseCatalog instanceof Error) throw o.baseCatalog; return o.baseCatalog !== undefined ? o.baseCatalog : BASE_CATALOG; }
+        const pv = (o.payload || {})[file];
+        if (pv instanceof Error) throw pv;
+        return pv !== undefined ? pv : JSON.stringify({ measuredDate: D }) + "\n";
+      }
       if (args[0] === "rev-list") return `h1 ${w.branchBase || o.preparedBase || TIP}\n`;
       if (args[0] === "push" && o.pushFails) throw new Error("! [rejected] HEAD -> x (fetch first)\nerror: failed to push some refs");
       if (args[0] === "push") w.pushed = args[2].replace("HEAD:refs/heads/", "");
@@ -421,6 +435,7 @@ function fakeWorld(o = {}) {
     log: () => {},
     readFile: (p) => { if (p in w.files) return w.files[p]; if (p.startsWith("/prov/")) throw new Error("ENOENT"); return p === "CNAME" ? "spamcrackers.com\n" : LATEST.toString(); },
     writeFile: (p, d) => { if (o.writeFails) throw new Error("EACCES"); w.files[p] = d; },
+    writeTracked: (p, d) => { w.tracked = { ...(w.tracked || {}), [p]: d }; },
     setOutput: (k, v) => { w.outputs[k] = v; },
     now: () => w.t,
   };
@@ -1363,7 +1378,7 @@ function realGitDeps(r, base, extra = {}) {
       throw new Error("unexpected gh call " + p);
     },
     readFile: (p) => { if (p in files) return files[p]; return fs.readFileSync(path.join(r.work, p), "utf8"); },
-    writeFile: (p, d) => { files[p] = d; }, setOutput: (k, v) => { outputs[k] = v; }, log: () => {}, sleep: async () => {}, now: () => 0, fetchBytes: async () => Buffer.alloc(0),
+    writeFile: (p, d) => { files[p] = d; }, writeTracked: (p, d) => { assert.equal(p, "catalog.json"); fs.writeFileSync(path.join(r.work, p), d); }, setOutput: (k, v) => { outputs[k] = v; }, log: () => {}, sleep: async () => {}, now: () => 0, fetchBytes: async () => Buffer.alloc(0),
   };
   return { deps, files, outputs, calls, env: { ...ENV, PUBLISH_STAGE: "prepare", PUBLISH_BASE: base, ARTIFACT_ID: "", ARTIFACT_DIGEST: "", GITHUB_WORKFLOW_SHA: r.main } };
 }
@@ -1724,4 +1739,163 @@ test("handoff: open never reads the workspace latest.json", async () => {
 });
 test("workflow: the open step receives the prepared branch from prepare", () => {
   assert.match(stepBlock(wf("observe.yml"), "Open, gate and merge the publication PR").join("\n"), /PREPARED_BRANCH: \$\{\{ steps\.prepare\.outputs\.branch \}\}$/m);
+});
+
+// =========================================================================
+// 11. GM-20261219-SC-GATE-A-REMEDIATION-036: the payload is built for the
+//     pinned target (run 50485471150 / PR #61 regression)
+// =========================================================================
+const SD = "2026-12-19";
+const catAt = (date, extra) => { const c = JSON.parse(rd("catalog.json")); c.generated = date; c.datasets.find((d) => d.id === "observatory").version = date; if (extra) extra(c); return JSON.stringify(c, null, 2) + "\n"; };
+const canaryOnly = (c) => { c.canaryNote = "target-specific"; c.datasets.find((d) => d.id === "observatory").description += " (canary)"; };
+// The live incident shape: main already carries SD by a legacy push (#26), so
+// its catalog already names SD; the canary is older and has its own catalog
+// entries. The job re-measures the SAME date on main.
+function sameDateRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sd-")), seed = path.join(root, "seed"), origin = path.join(root, "origin.git"), work = path.join(root, "work");
+  fs.mkdirSync(seed); G(seed, "init", "-q");
+  put(seed, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-15" }) + "\n");
+  put(seed, "observatory/history/2026-12-15.json", "{}\n"); put(seed, "catalog.json", catAt("2026-12-15")); put(seed, "scripts/x.js", "1\n");
+  G(seed, "add", "-A"); G(seed, "commit", "-qm", "common");
+  G(seed, "checkout", "-qb", "observatory-canary");
+  put(seed, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-18", canary: true }) + "\n");
+  put(seed, "observatory/history/2026-12-18.json", "{\"canary\":1}\n"); put(seed, "catalog.json", catAt("2026-12-18", canaryOnly));
+  G(seed, "add", "-A"); G(seed, "commit", "-qm", "#59 canary publication");
+  const canary = G(seed, "rev-parse", "HEAD");
+  G(seed, "checkout", "-q", "main");
+  put(seed, "observatory/latest.json", JSON.stringify({ measuredDate: SD, legacy: 1 }) + "\n");
+  put(seed, `observatory/history/${SD}.json`, JSON.stringify({ measuredDate: SD, legacy: 1 }) + "\n");
+  put(seed, `observatory/evidence/${SD}.json`, JSON.stringify({ measuredDate: SD, legacy: 1 }) + "\n");
+  put(seed, "catalog.json", catAt(SD)); put(seed, "scripts/x.js", "2\n");
+  G(seed, "add", "-A"); G(seed, "commit", "-qm", "legacy measurement SD (#26)");
+  const main = G(seed, "rev-parse", "HEAD");
+  G(root, "clone", "-q", "--bare", seed, origin);
+  G(origin, "config", "uploadpack.allowReachableSHA1InWant", "true");
+  G(root, "clone", "-q", "--depth=1", "--branch", "main", `file://${origin}`, work);
+  return { root, origin, work, canary, main };
+}
+// re-measure SD on the main checkout: data changes, catalog.json does not
+function remeasureSameDate(work) {
+  for (const p of ["observatory/latest.json", `observatory/history/${SD}.json`, `observatory/evidence/${SD}.json`]) put(work, p, JSON.stringify({ measuredDate: SD, run: 27 }) + "\n");
+}
+const showAt = (r, ref, p) => G(r.origin, "show", `${ref}:${p}`) + "\n";
+
+test("target payload (real git, PR #61 regression): same-date re-measure on a newer main still carries the canary's catalog to that date, keeping its own entries", async () => {
+  const r = sameDateRepo();
+  try {
+    remeasureSameDate(r.work);
+    // precondition of the incident: the measurement left catalog.json unchanged on the checkout
+    assert.equal(G(r.work, "status", "--porcelain", "--", "catalog.json"), "");
+    const x = realGitDeps(r, "observatory-canary");
+    const res = await publish(x.env, x.deps, LIM);
+    const head = res.head;
+    assert.equal(G(r.origin, "rev-list", "--parents", "-n", "1", head), `${head} ${r.canary}`);
+    assert.equal(G(r.origin, "diff", "--name-status", "--no-renames", r.canary, head),
+      ["M\tcatalog.json", `A\tobservatory/evidence/${SD}.json`, `A\tobservatory/history/${SD}.json`, "M\tobservatory/latest.json"].join("\n"));
+    // catalog: the canary's own file with only generated/observatory version moved to SD
+    assert.equal(showAt(r, head, "catalog.json"), catAt(SD, canaryOnly));
+    const cat = JSON.parse(showAt(r, head, "catalog.json"));
+    assert.equal(cat.canaryNote, "target-specific");
+    assert.equal(cat.datasets.find((d) => d.id === "observatory").version, JSON.parse(showAt(r, head, "observatory/latest.json")).measuredDate);
+    // the measurement itself, not main's legacy copy, and nothing from main's code
+    assert.equal(showAt(r, head, `observatory/history/${SD}.json`), JSON.stringify({ measuredDate: SD, run: 27 }) + "\n");
+    assert.equal(G(r.origin, "show", `${head}:scripts/x.js`), "1");
+    assert.equal(G(r.origin, "rev-parse", "refs/heads/main"), r.main);
+    assert.equal(G(r.origin, "rev-parse", "refs/heads/observatory-canary"), r.canary);
+    assert.equal(G(r.work, "rev-parse", "HEAD"), r.main); assert.equal(G(r.work, "status", "--porcelain"), "");
+
+    // the trusted policy accepts it, including the catalog field rule
+    const branch = `observatory/${SD}-4242-1`;
+    const files = G(r.origin, "diff", "--name-status", "--no-renames", r.canary, head).split("\n").map((l) => { const [st, f] = l.split("\t"); return { filename: f, status: st === "A" ? "added" : "modified" }; });
+    const at = (ref) => (p) => { try { return showAt(r, ref, p); } catch { return null; } };
+    const pr = { number: 7, headRef: branch, headSha: head, headParents: [r.canary], headRepo: REPO, baseRepo: REPO, baseRef: "observatory-canary",
+      authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", authorId: BOT_USER_ID, createdAt: "2026-12-19T12:08:52Z",
+      body: `Run 4242, attempt 1, base observatory-canary, measured ${SD}.\n\nProvenance artifact 99.` };
+    const arch = zipOf([{ name: "provenance.json", data: x.files[path.join("/prov", "provenance.json")] }]);
+    const prov = genuineProv(pr, { archive: arch, art: { created_at: "2026-12-19T12:08:50Z", expires_at: "2026-12-20T12:08:49Z", workflow_run: { id: 4242, head_sha: r.main, repository_id: REPO_ID } } });
+    const run = { id: 4242, head_sha: r.main, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "workflow_dispatch", status: "in_progress",
+      conclusion: null, head_branch: "main", run_attempt: 1, run_started_at: "2026-12-19T12:08:25Z", display_title: "observatory publish -> observatory-canary" };
+    const v = evaluate(pr, files, { base: at(r.canary), head: at(head) }, run, { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", repo: REPO,
+      now: Date.parse("2026-12-19T12:09:00Z"), provenance: prov, enumeration: { complete: true, expected: files.length } });
+    assert.deepEqual(v.violations, []);
+
+    // ...and the sequential open stage publishes exactly that head
+    const st = sequentialGh(r, "observatory-canary");
+    const done = await publish({ ...x.env, PUBLISH_STAGE: "open", PREPARED_HEAD: x.outputs.head, PREPARED_BASE_SHA: x.outputs["base-sha"], PREPARED_BRANCH: x.outputs.branch,
+      ARTIFACT_ID: "99", ARTIFACT_DIGEST: DIG }, { ...x.deps, gh: st.gh }, LIM);
+    assert.equal(done.published, "canary"); assert.equal(st.merged.sha, head);
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("target payload (real git): a same-date production re-run is refused because the dated snapshots already exist on main (immutable); nothing pushed", async () => {
+  const r = sameDateRepo();
+  try {
+    remeasureSameDate(r.work);
+    const x = realGitDeps(r, "main");
+    await assert.rejects(publish(x.env, x.deps, LIM), new RegExp(`NOT published: ${SD} does not advance main's record|observatory/history/${SD}\\.json already exists`));
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/observatory/"), "");
+    assert.equal(G(r.origin, "rev-parse", "refs/heads/main"), r.main);
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("target payload (real git): an existing dated snapshot on the target is never overwritten, even when latest.json is older there", async () => {
+  const r = divergedRepo();
+  try {
+    // the canary somehow already holds MD's evidence while its latest.json is older
+    const seed2 = path.join(r.root, "c2"); G(r.root, "clone", "-q", "--branch", "observatory-canary", `file://${r.origin}`, seed2);
+    put(seed2, `observatory/evidence/${MD}.json`, "{\"stray\":1}\n"); G(seed2, "add", "-A"); G(seed2, "commit", "-qm", "stray"); G(seed2, "push", "-q", "origin", "observatory-canary");
+    measureInto(r.work);
+    const x = realGitDeps(r, "observatory-canary");
+    await assert.rejects(publish(x.env, x.deps, LIM), new RegExp(`observatory/evidence/${MD}\\.json already exists on the pinned observatory-canary tip .*immutable`));
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/observatory/"), "");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("target payload (real git): normal production publishes the same catalog bytes observe.js wrote on the checkout", async () => {
+  const r = divergedRepo();
+  try {
+    measureInto(r.work);
+    const measuredCat = fs.readFileSync(path.join(r.work, "catalog.json"), "utf8");
+    const x = realGitDeps(r, "main");
+    const res = await publish(x.env, x.deps, LIM);
+    assert.equal(showAt(r, res.head, "catalog.json"), measuredCat);
+    assert.equal(G(r.origin, "diff", "--name-status", "--no-renames", r.main, res.head),
+      ["M\tcatalog.json", `A\tobservatory/evidence/${MD}.json`, `A\tobservatory/history/${MD}.json`, "M\tobservatory/latest.json"].join("\n"));
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+const payloadRefusals = [
+  ["the measured evidence file is missing", { payload: { [`observatory/evidence/${D}.json`]: new Error("fatal: path does not exist") } }, /measurement payload is incomplete or malformed \(observatory\/evidence\/2026-11-09\.json/],
+  ["the measured history file has another date", { payload: { [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: BASE_D }) } }, /payload is incomplete or malformed \(observatory\/history/],
+  ["the measured latest.json is not JSON", { measuredLatest: "nope" }, /payload is incomplete or malformed \(observatory\/latest\.json/],
+  ["the target latest.json is unreadable", { baseLatest: "x" }, /latest\.json on the pinned main tip .* no valid measuredDate/],
+  ["the target already has this date", { baseLatest: JSON.stringify({ measuredDate: D }) }, /2026-11-09 does not advance main's record \(2026-11-09/],
+  ["the target already has the dated history file", { lsTree: (p) => /history/.test(p) ? p + "\n" : "" }, /history\/2026-11-09\.json already exists .*immutable/],
+  ["the target catalog is unreadable", { baseCatalog: new Error("fatal: path 'catalog.json' does not exist") }, /catalog\.json on the pinned main tip .* exactly one observatory dataset/],
+  ["the target catalog is not JSON", { baseCatalog: "{" }, /exactly one observatory dataset/],
+  ["the target catalog has no observatory dataset", { baseCatalog: JSON.stringify({ datasets: [{ id: "x" }] }) }, /exactly one observatory dataset/],
+  ["the target catalog has two observatory datasets", { baseCatalog: JSON.stringify({ datasets: [{ id: "observatory" }, { id: "observatory" }] }) }, /exactly one observatory dataset/],
+  ["a dated file arrives modified on the tip", { onTip: `M\tcatalog.json\nA\tobservatory/evidence/${D}.json\nM\tobservatory/history/${D}.json\nM\tobservatory/latest.json\n` }, /not exactly the measured files/],
+];
+for (const [name, o, re] of payloadRefusals) {
+  test(`target payload: ${name} -> refused before anything is pushed or opened`, async () => {
+    const w = fakeWorld(o);
+    await assert.rejects(publish(ENV, w.deps, LIM), re);
+    assert.equal(w.pushed, undefined, "nothing pushed"); assert.equal(w.pr, undefined, "no PR");
+  });
+}
+test("target payload: the catalog written is the target's, with only generated and the observatory version changed", async () => {
+  const w = fakeWorld({ baseCatalog: catAt(BASE_D, canaryOnly) });
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  assert.equal(w.tracked["catalog.json"], catAt(D, canaryOnly));
+  assert.ok(w.gitCalls.includes("add -- catalog.json"));
+});
+test("target payload: a target catalog already at the date is left untouched (not part of the publication)", async () => {
+  const w = fakeWorld({ baseCatalog: catAt(D) });
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  assert.equal(w.tracked, undefined);
+  assert.ok(!w.gitCalls.some((c) => c === "add -- catalog.json"));
+});
+test("target payload: the only tracked file the CLI may rewrite is catalog.json", () => {
+  assert.match(rd("scripts/publish-measurement.js"), /writeTracked: \(p, data\) => \{ if \(p !== "catalog\.json"\) throw/);
 });
