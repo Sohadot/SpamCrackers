@@ -233,19 +233,57 @@ async function publish(env, deps, limits = {}) {
   const changes = git(["diff", "--cached", "--name-status", "--no-renames", "HEAD", "--", ...PATHS]).split("\n").filter(Boolean).map((l) => l.split("\t"));
   const odd = changes.filter((c) => c.length !== 2 || !["A", "M"].includes(c[0]));
   if (!changes.length || odd.length) throw new PublishError(`NOT published: the measurement must only add or modify ${PATHS.join(", ")} (${odd.map((c) => c.join(" ")).join("; ") || "no change staged"}); nothing pushed`);
-  const files = changes.map((c) => c[1]).sort();
   git([...ident, "commit", "-m", title]); // local only: the measured tree on the trusted checkout
   const measured = git(["rev-parse", "HEAD"]).trim();
   try { git(["fetch", "--no-tags", "--depth=1", "origin", baseSha]); }
   catch (e) { throw new PublishError(`NOT published: could not fetch the pinned ${base} tip ${baseSha} (${String(e.message).split("\n")[0]}); nothing pushed`); }
+  // The payload is built for the pinned TARGET, not as a diff against the
+  // trusted checkout (GM-20261219-SC-GATE-A-REMEDIATION-036): which files the
+  // measurement changed on main says nothing about what the target needs. A
+  // same-date re-measurement on a main that already carries that date leaves
+  // catalog.json unchanged on main while the target's catalog still names its
+  // older date (run 50485471150 / PR #61). So the publication is always the
+  // complete, coherent set for date D on the target:
+  //  - observatory/latest.json and the two dated files, from the measurement;
+  //  - catalog.json = the TARGET's catalog with only "generated" and the
+  //    observatory dataset version set to D (every other entry kept as the
+  //    target has it), included whenever that changes the target's file.
+  // The dated history/evidence files are immutable: if the target already has
+  // either for D, nothing is written. The allowed paths are unchanged.
+  const dated = [`observatory/history/${D}.json`, `observatory/evidence/${D}.json`];
+  const payload = ["observatory/latest.json", ...dated];
+  const readJson = (ref, p) => { try { return JSON.parse(git(["show", `${ref}:${p}`])); } catch { return null; } };
+  for (const p of payload) {
+    const j = readJson(measured, p);
+    if (!j || j.measuredDate !== D) throw new PublishError(`NOT published: the measurement payload is incomplete or malformed (${p} is missing, unreadable or not dated ${D}); nothing pushed`);
+  }
+  const targetLatest = readJson(baseSha, "observatory/latest.json");
+  const targetD = targetLatest && targetLatest.measuredDate;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(targetD))) throw new PublishError(`NOT published: observatory/latest.json on the pinned ${base} tip ${baseSha} is missing or has no valid measuredDate; nothing pushed`);
+  if (!(D > targetD)) throw new PublishError(`NOT published: ${D} does not advance ${base}'s record (${targetD} at ${baseSha}); nothing pushed`);
+  for (const p of dated)
+    if (git(["ls-tree", "--name-only", baseSha, "--", p]).trim())
+      throw new PublishError(`NOT published: ${p} already exists on the pinned ${base} tip ${baseSha}; dated snapshots are immutable, nothing pushed`);
+  let targetCatText = null;
+  try { targetCatText = git(["show", `${baseSha}:catalog.json`]); } catch { targetCatText = null; }
+  let cat = null;
+  try { cat = JSON.parse(targetCatText); } catch { cat = null; }
+  const obsSets = cat && Array.isArray(cat.datasets) ? cat.datasets.filter((d) => d && d.id === "observatory") : [];
+  if (!cat || obsSets.length !== 1) throw new PublishError(`NOT published: catalog.json on the pinned ${base} tip ${baseSha} is missing, unreadable or does not have exactly one observatory dataset; nothing pushed`);
+  cat.generated = D; obsSets[0].version = D;
+  const catText = JSON.stringify(cat, null, 2) + "\n";
+  const files = [...payload, ...(catText !== targetCatText ? ["catalog.json"] : [])].sort();
   git(["checkout", "-b", branch, baseSha]);
-  git(["checkout", measured, "--", ...files]);
+  git(["checkout", measured, "--", ...payload]);
+  if (files.includes("catalog.json")) { deps.writeTracked("catalog.json", catText); git(["add", "--", "catalog.json"]); }
   git([...ident, "commit", "-m", title]);
   head = git(["rev-parse", "HEAD"]).trim();
   const par = parentsOf("HEAD");
   if (par.length !== 2 || par[0] !== head || par[1] !== baseSha) throw new PublishError(`NOT published: ${branch} head ${head} is not a single commit on the pinned ${base} tip ${baseSha} (${par.join(" ")}); nothing pushed`);
   const onTip = git(["diff", "--name-status", "--no-renames", baseSha, "HEAD"]).split("\n").filter(Boolean).map((l) => l.split("\t"));
-  if (onTip.some((c) => c.length !== 2 || !["A", "M"].includes(c[0])) || onTip.map((c) => c[1]).sort().join("\n") !== files.join("\n"))
+  // dated snapshots are added, latest.json and catalog.json modified: nothing else
+  const want = (f) => (dated.includes(f) ? "A" : "M");
+  if (onTip.some((c) => c.length !== 2 || c[0] !== want(c[1])) || onTip.map((c) => c[1]).sort().join("\n") !== files.join("\n"))
     throw new PublishError(`NOT published: on the pinned ${base} tip the commit would change ${onTip.map((c) => c.join(" ")).join("; ") || "nothing"}, not exactly the measured files; nothing pushed`);
   try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
   catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${String(e.message).split("\n")[0]}); no PR opened, nothing overwritten.`); }
@@ -475,6 +513,8 @@ function realDeps() {
     log: (s) => console.log(s),
     readFile: (p) => fs.readFileSync(p, "utf8"),
     writeFile: (p, data) => { fs.mkdirSync(require("path").dirname(p), { recursive: true }); fs.writeFileSync(p, data, { flag: "wx" }); }, // never overwrites
+    // the one tracked file prepare rewrites on the attempt branch (target catalog, GM-036)
+    writeTracked: (p, data) => { if (p !== "catalog.json") throw new PublishError(`refusing to write ${p}`); fs.writeFileSync(p, data); },
     setOutput: (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); },
     now: () => Date.now(),
   };
