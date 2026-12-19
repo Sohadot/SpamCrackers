@@ -6,57 +6,327 @@
  * passed, with a GitHub App installation token (GH_TOKEN). It never pushes to
  * the base branch. Instead it:
  *
- *  1. commits the measurement to observatory/<date>-<run id> and opens a PR;
+ *  0. reconciles first, read-only, over the repository's COMPLETE PR list
+ *     (paginated to the end; an unreadable or over-long list stops it):
+ *     - a PR of this run (either naming) that is open -> stop, untouched;
+ *     - one that is merged -> "already published" ONLY if GitHub confirms all
+ *       of: same repository for head and base, the expected base branch,
+ *       authored by this App's bot (login, type Bot and stable user id),
+ *       merged with a merge commit that the pinned base tip affirmatively
+ *       contains, whose own changes ADDED the dated snapshot + evidence,
+ *       byte-identical at the pinned base tip. Anything
+ *       less is "conflicting evidence" -> stop. Either way nothing is written;
+ *     - closed without merging -> kept as evidence; this attempt proceeds;
+ *     - its own branch name already existing -> stop;
+ *     It repeats the inventory after pushing and before opening the PR.
+ *     Runs are serialized by the workflow's concurrency group (one
+ *     observatory run, including re-run attempts, at a time); this scan is
+ *     a check, not an atomic reservation;
+ *  1. stage "prepare": pins the target branch's tip ONCE by SHA, builds one
+ *     commit directly on that tip holding exactly the measured files (the
+ *     measurement itself ran on the trusted default-branch checkout), as
+ *     observatory/<date>-<run id>-<run attempt> (unique per attempt, so a
+ *     rerun never collides with an earlier attempt's branch), pushes it
+ *     (never forced) and writes the provenance record for that exact head
+ *     and tip (scripts/provenance.js). The workflow then uploads the record as a
+ *     one-day run-scoped artifact with a pinned action;
+ *     stage "open": only after a confirmed upload, re-checks that the branch
+ *     and record are exactly as prepared, reconciles again, and opens a PR
+ *     that records the run, attempt, base, date and the artifact id;
  *  2. waits until, on that exact head SHA, every "verify" check run succeeded
- *     and the trusted "publication-policy" status is success (if the branch is
- *     behind, it updates it once per attempt, max 3, and waits again);
+ *     and the newest trusted "publication-policy" status is a success whose
+ *     description is exactly the decision for this PR number, destination and
+ *     uploaded artifact id/digest (provenance.decisionFor). If the base
+ *     moved meanwhile it does NOT update the branch (the new head would have
+ *     no provenance): the PR is closed, verified unmerged, and nothing is
+ *     published;
  *  3. merges with a squash merge pinned to that verified head SHA (the ruleset
  *     on the base branch independently enforces the same requirements);
  *  4. for the production base branch, waits for the GitHub Pages build of the
  *     merge commit and requires the deployed latest.json to be byte-identical
  *     (SHA-256) to latest.json in the merge commit.
  *
- * Any failure before the merge closes the PR (nothing reaches the base branch)
- * and exits nonzero. A failure after the merge exits nonzero and states that
- * the record is merged but its deployment is unconfirmed. Success is reported
- * only after the deployed bytes match.
+ * Every failure exits nonzero and reports only what it verified. Before the
+ * merge, an open PR is closed only after GitHub confirms it is not merged, and
+ * the closure is re-read before it is claimed; when GitHub's state cannot be
+ * read, the PR is left as found and the outcome is reported as UNKNOWN. A
+ * failure after the merge states that the record is merged but its
+ * deployment is unconfirmed. Success is reported only after the deployed
+ * bytes match.
  *
  * All I/O goes through injectable deps so scripts/test/publication.test.js can
  * exercise every path offline and deterministically.
  */
 "use strict";
 const crypto = require("crypto");
+const path = require("path");
+const { BOT_USER_ID, artifactName, buildRecord, workflowRefFor, decisionFor, normalizeDigest, ENTRY } = require("./provenance");
 
 const PATHS = ["observatory/latest.json", "observatory/history", "observatory/evidence", "catalog.json"];
+const SHA40 = /^[0-9a-f]{40}$/;
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
 class PublishError extends Error {}
 
+// PUBLISH_STAGE: "prepare" (reconcile, commit, push, write the provenance
+// record), then the workflow uploads the record as a run-scoped artifact, then
+// "open" (verify the prepared state, open the PR citing the artifact, gate and
+// merge). The CLI requires one of the two; calling publish() without a stage
+// runs both in one process and exists for the offline tests only.
 async function publish(env, deps, limits = {}) {
-  const L = { interval: 15000, checksTimeout: 20 * 60000, readyTimeout: 5 * 60000, pagesTimeout: 10 * 60000, liveTimeout: 10 * 60000, maxUpdates: 3, ...limits };
+  const L = { interval: 15000, checksTimeout: 20 * 60000, readyTimeout: 5 * 60000, pagesTimeout: 10 * 60000, liveTimeout: 10 * 60000, ...limits };
   const { gh, git, fetchBytes, sleep, log, readFile, now } = deps;
+  const stage = env.PUBLISH_STAGE || "both";
+  if (!["prepare", "open", "both"].includes(stage)) throw new PublishError(`NOT published: unknown PUBLISH_STAGE ${JSON.stringify(stage)}`);
   const R = env.GITHUB_REPOSITORY;
+  const OWNER = String(R).split("/")[0];
   const base = env.PUBLISH_BASE || "main";
   const production = base === (env.DEFAULT_BRANCH || "main");
   const json = (args) => JSON.parse(gh(args));
 
-  if (!git(["status", "--porcelain", "--", ...PATHS]).trim()) {
+  if (stage !== "open" && !git(["status", "--porcelain", "--", ...PATHS]).trim()) {
     log("No change in measurements — nothing to publish.");
+    if (deps.setOutput) deps.setOutput("ready", "false");
     return { published: false, reason: "no-change" };
   }
-  const D = JSON.parse(readFile("observatory/latest.json")).measuredDate;
-  const branch = `observatory/${D}-${env.GITHUB_RUN_ID}`;
+  const runId = String(env.GITHUB_RUN_ID || ""), attempt = String(env.GITHUB_RUN_ATTEMPT || "");
+  if (!/^\d+$/.test(runId) || !/^[1-9]\d*$/.test(attempt))
+    throw new PublishError(`NOT published: GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT missing or malformed (${JSON.stringify(runId)}, ${JSON.stringify(attempt)})`);
+  // The measured date. prepare reads it from the fresh measurement in the
+  // workspace. open runs after prepare restored the trusted checkout, whose
+  // tracked latest.json is the PREVIOUS snapshot, so it must never read the
+  // workspace: it takes the prepared branch from the workflow handoff and
+  // accepts it only if it names this exact run and attempt (and, below, only
+  // if the record and the prepared head's own latest.json agree).
+  let D;
+  if (stage === "open") {
+    const pb = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)-([1-9]\d*)$/.exec(String(env.PREPARED_BRANCH || ""));
+    if (!pb || pb[2] !== runId || pb[3] !== attempt)
+      throw new PublishError(`NOT published: prepared branch ${JSON.stringify(env.PREPARED_BRANCH)} is missing, malformed or not of run ${runId} attempt ${attempt}; no PR opened`);
+    D = pb[1];
+  } else {
+    D = JSON.parse(readFile("observatory/latest.json")).measuredDate;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(D))) throw new PublishError(`NOT published: measured latest.json has no valid measuredDate (${JSON.stringify(D)}); nothing written`);
+  }
+  const bot = String(env.BOT_NAME || "");
+  if (!/^[a-z0-9][a-z0-9-]*\[bot\]$/.test(bot))
+    throw new PublishError(`NOT published: the App bot identity (BOT_NAME from the token step) is missing or malformed (${JSON.stringify(bot)})`);
+  const branch = `observatory/${D}-${runId}-${attempt}`;
+  // provenance inputs: the workflow file and commit this job is running
+  const def = env.DEFAULT_BRANCH || "main";
+  const workflowRef = String(env.GITHUB_WORKFLOW_REF || ""), workflowSha = String(env.GITHUB_WORKFLOW_SHA || "");
+  if (workflowRef !== workflowRefFor(R, def) || !/^[0-9a-f]{40}$/.test(workflowSha))
+    throw new PublishError(`NOT published: this job is not running ${workflowRefFor(R, def)} at an exact commit (${JSON.stringify(workflowRef)}, ${JSON.stringify(workflowSha)})`);
+  const provDir = String(env.PROVENANCE_DIR || "");
+  if (!provDir) throw new PublishError("NOT published: PROVENANCE_DIR is not set");
+  const provFile = path.join(provDir, ENTRY);
+  const record = (headSha, baseSha) => buildRecord({ repo: R, run: runId, attempt, workflowRef, workflowSha, branch, base, baseSha, headSha, date: D });
+  const ident = ["-c", `user.name=${bot}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`];
+  // the publication commit must sit directly on the pinned target tip
+  const parentsOf = (ref) => git(["rev-list", "--parents", "-n", "1", ref]).trim().split(/\s+/);
   const title = `Observatory: weekly measurement ${D}`;
 
-  git(["checkout", "-b", branch]);
+  // ---- reconciliation (read-only) ----
+  // Branches of this run: observatory/<date>-<run id>(-<attempt>)? (the
+  // un-suffixed form is the pre-attempt naming, e.g. PR #59).
+  const ofThisRun = new RegExp(`^observatory/(\\d{4}-\\d{2}-\\d{2})-${runId}(?:-\\d+)?$`);
+  const MAX_PAGES = L.maxInventoryPages || 20;
+  const inventory = () => {
+    const all = [];
+    for (let page = 1; ; page++) {
+      if (page > MAX_PAGES) throw new PublishError(`NOT published: PR inventory incomplete (more than ${MAX_PAGES * 100} PRs); cannot prove this run was not already published`);
+      let list;
+      try { list = JSON.parse(gh([`repos/${R}/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`])); }
+      catch (e) { throw new PublishError(`NOT published: PR inventory unreadable (page ${page}: ${String(e.message).split("\n")[0]}); nothing written`); }
+      if (!Array.isArray(list) || list.some((p) => !p || typeof p.number !== "number" || !p.head || typeof p.head.ref !== "string"))
+        throw new PublishError(`NOT published: PR inventory page ${page} is malformed; nothing written`);
+      all.push(...list);
+      if (list.length < 100) return all.filter((p) => ofThisRun.test(p.head.ref));
+    }
+  };
+  const readRaw = (path, ref) => { try { return Buffer.from(gh([`repos/${R}/contents/${path}?ref=${ref}`], { raw: true })); } catch { return null; } };
+  // Every condition must hold for "already published"; returns the problems found.
+  // All base-side reads use ONE pinned tip SHA, so a base that moves mid-check
+  // cannot mix two states. The committed record must have been ADDED by the
+  // merge commit itself and must be byte-identical at the pinned tip: any later
+  // rewrite, removal or contradiction fails closed. Legacy history is only
+  // read, never rewritten or backfilled.
+  const verifyPublished = (p) => {
+    const bad = [];
+    let full;
+    try { full = json([`repos/${R}/pulls/${p.number}`]); } catch (e) { return [`PR #${p.number} could not be re-read (${String(e.message).split("\n")[0]})`]; }
+    const pd = (ofThisRun.exec(full.head && full.head.ref || "") || [])[1];
+    if (!full.merged || !full.merge_commit_sha) bad.push(`PR #${p.number} is not confirmed merged with a merge commit`);
+    if (!full.base || !full.base.repo || full.base.repo.full_name !== R) bad.push(`PR #${p.number} base repository is not ${R}`);
+    if (!full.head || !full.head.repo || full.head.repo.full_name !== R) bad.push(`PR #${p.number} head repository is not ${R}`);
+    if (!full.base || full.base.ref !== base) bad.push(`PR #${p.number} merged into ${full.base && full.base.ref}, not ${base}`);
+    if (!full.user || full.user.login !== bot || full.user.type !== "Bot" || full.user.id !== BOT_USER_ID)
+      bad.push(`PR #${p.number} was authored by ${full.user && full.user.login} (id ${full.user && full.user.id}), not ${bot} (id ${BOT_USER_ID})`);
+    if (bad.length) return bad;
+    const ms = full.merge_commit_sha;
+    let tip = null;
+    try { const r = json([`repos/${R}/git/ref/heads/${base}`]); tip = r && r.ref === `refs/heads/${base}` && r.object && r.object.sha; } catch { tip = null; }
+    if (typeof tip !== "string" || !/^\w+$/.test(tip)) return [`tip of ${base} could not be pinned to one commit`];
+    let cmp = null;
+    try { cmp = json([`repos/${R}/compare/${ms}...${tip}`]); } catch (e) { bad.push(`reachability of ${ms} from ${base} tip ${tip} unreadable`); }
+    // only an affirmative answer proves ancestry; null or anything else fails closed
+    if (!cmp || !["ahead", "identical"].includes(cmp.status)) bad.push(`${base} tip ${tip} does not contain merge commit ${ms} (compare: ${cmp ? cmp.status : "no answer"})`);
+    let files = null;
+    try { const c = json([`repos/${R}/commits/${ms}`]); files = c && Array.isArray(c.files) ? c.files : null; } catch { files = null; }
+    if (!files) bad.push(`files changed by merge ${ms} unreadable`);
+    for (const kind of ["history", "evidence"]) {
+      const path = `observatory/${kind}/${pd}.json`;
+      if (files) {
+        const hits = files.filter((f) => f && f.filename === path);
+        if (hits.length !== 1 || hits[0].status !== "added") bad.push(`${path} was not added by merge ${ms} (${hits.map((f) => f.status).join(",") || "absent"})`);
+      }
+      const atMerge = readRaw(path, ms), atTip = readRaw(path, tip);
+      let j = null;
+      try { j = atMerge && JSON.parse(atMerge.toString("utf8")); } catch { j = null; }
+      if (!j || j.measuredDate !== pd) bad.push(`${path} missing or inconsistent at merge ${ms}`);
+      else if (!atTip) bad.push(`${path} missing at ${base} tip ${tip}`);
+      else if (!atTip.equals(atMerge)) bad.push(`${path} at ${base} tip ${tip} differs from merge ${ms}`);
+    }
+    return bad;
+  };
+  const reconcile = (stage) => {
+    const prior = inventory();
+    const open = prior.find((p) => p.state === "open");
+    if (open) throw new PublishError(`NOT published: PR #${open.number} (${open.head.ref}) from run ${runId} is open (${stage}); left untouched. Resolve it before retrying.`);
+    const merged = prior.filter((p) => p.merged_at);
+    for (const p of merged) {
+      const bad = verifyPublished(p);
+      if (!bad.length) throw new PublishError(`NOT published (already published): run ${runId} was already published to ${base} by PR #${p.number} (${p.head.ref}, merge ${p.merge_commit_sha}), verified by authorship, destination, merge reachability and committed record; attempt ${attempt}'s fresh measurement was discarded. Dispatch a new run to publish a new measurement.`);
+      throw new PublishError(`NOT published (conflicting evidence): PR #${p.number} (${p.head.ref}) of run ${runId} is marked merged but could not be verified as this run's publication: ${bad.join("; ")}. Nothing written; needs human review.`);
+    }
+    return prior;
+  };
+  let head;
+  if (stage !== "open") {
+  for (const p of reconcile("before publishing")) log(`Earlier attempt of run ${runId}: PR #${p.number} (${p.head.ref}) closed without merging; kept as evidence.`);
+  let existing;
+  try { existing = json([`repos/${R}/git/matching-refs/heads/${branch}`]); }
+  catch (e) { throw new PublishError(`NOT published: could not check whether ${branch} exists (${String(e.message).split("\n")[0]}); nothing written`); }
+  if (!Array.isArray(existing)) throw new PublishError(`NOT published: branch lookup for ${branch} is malformed; nothing written`);
+  existing = existing.filter((r) => r.ref === `refs/heads/${branch}`);
+  if (existing.length) throw new PublishError(`NOT published: branch ${branch} already exists (at ${existing[0].object && existing[0].object.sha}); not overwriting it.`);
+
+  // ---- build the publication commit on the pinned target tip ----
+  // The measurement ran on the trusted default-branch checkout. The target
+  // (main, or the canary, whose history may differ) is pinned ONCE by SHA,
+  // and the commit is built directly on that tip with exactly the measured
+  // files, so the head contains the target and differs from it only by the
+  // measurement. Nothing from the target is merged into production and no
+  // ref other than the new attempt branch is written. If the target moves
+  // after this pin, the PR is behind and is closed (never updated).
+  // Trusted code isolation: this job must be running from the checkout of the
+  // workflow's own revision, and it returns there (detached) after building
+  // the branch, so the later "open" step executes that revision's scripts,
+  // never the target tip's (the canary's scripts may be older).
+  const trusted = git(["rev-parse", "HEAD"]).trim();
+  if (trusted !== workflowSha) throw new PublishError(`NOT published: the checkout is at ${trusted}, not the workflow revision ${workflowSha}; nothing written`);
+  let baseSha = null;
+  try { const r = json([`repos/${R}/git/ref/heads/${base}`]); baseSha = r && r.ref === `refs/heads/${base}` && r.object && r.object.sha; }
+  catch (e) { baseSha = null; }
+  if (typeof baseSha !== "string" || !SHA40.test(baseSha)) throw new PublishError(`NOT published: tip of ${base} could not be pinned to one exact commit; nothing written`);
   git(["add", "--", ...PATHS]);
-  git(["-c", `user.name=${env.BOT_NAME || "spamcrackers-observatory[bot]"}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`,
-    "commit", "-m", title]);
-  git(["push", "origin", `HEAD:refs/heads/${branch}`]);
-  let head = git(["rev-parse", "HEAD"]).trim();
-  const pr = json(["-X", "POST", `repos/${R}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${base}`,
-    "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
+  const changes = git(["diff", "--cached", "--name-status", "--no-renames", "HEAD", "--", ...PATHS]).split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const odd = changes.filter((c) => c.length !== 2 || !["A", "M"].includes(c[0]));
+  if (!changes.length || odd.length) throw new PublishError(`NOT published: the measurement must only add or modify ${PATHS.join(", ")} (${odd.map((c) => c.join(" ")).join("; ") || "no change staged"}); nothing pushed`);
+  const files = changes.map((c) => c[1]).sort();
+  git([...ident, "commit", "-m", title]); // local only: the measured tree on the trusted checkout
+  const measured = git(["rev-parse", "HEAD"]).trim();
+  try { git(["fetch", "--no-tags", "--depth=1", "origin", baseSha]); }
+  catch (e) { throw new PublishError(`NOT published: could not fetch the pinned ${base} tip ${baseSha} (${String(e.message).split("\n")[0]}); nothing pushed`); }
+  git(["checkout", "-b", branch, baseSha]);
+  git(["checkout", measured, "--", ...files]);
+  git([...ident, "commit", "-m", title]);
+  head = git(["rev-parse", "HEAD"]).trim();
+  const par = parentsOf("HEAD");
+  if (par.length !== 2 || par[0] !== head || par[1] !== baseSha) throw new PublishError(`NOT published: ${branch} head ${head} is not a single commit on the pinned ${base} tip ${baseSha} (${par.join(" ")}); nothing pushed`);
+  const onTip = git(["diff", "--name-status", "--no-renames", baseSha, "HEAD"]).split("\n").filter(Boolean).map((l) => l.split("\t"));
+  if (onTip.some((c) => c.length !== 2 || !["A", "M"].includes(c[0])) || onTip.map((c) => c[1]).sort().join("\n") !== files.join("\n"))
+    throw new PublishError(`NOT published: on the pinned ${base} tip the commit would change ${onTip.map((c) => c.join(" ")).join("; ") || "nothing"}, not exactly the measured files; nothing pushed`);
+  try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
+  catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${String(e.message).split("\n")[0]}); no PR opened, nothing overwritten.`); }
+  git(["checkout", "-q", "--detach", workflowSha]); // back to the trusted revision for every later step
+  if (git(["rev-parse", "HEAD"]).trim() !== workflowSha) throw new PublishError(`NOT published: could not return the checkout to the workflow revision ${workflowSha}; no record written, no PR opened`);
+  // the inventory may have changed while we measured and pushed: check again
+  // (the pushed branch is left in place as evidence; it is never deleted)
+  reconcile(`after pushing ${branch}, before opening a PR`);
+  deps.writeFile(provFile, record(head, baseSha));
+  const name = artifactName(runId, attempt, head);
+  if (deps.setOutput) { deps.setOutput("ready", "true"); deps.setOutput("artifact-name", name); deps.setOutput("head", head); deps.setOutput("base-sha", baseSha); deps.setOutput("branch", branch); deps.setOutput("provenance-file", provFile); }
+  log(`Prepared ${branch} at ${head} on ${base} tip ${baseSha}; provenance record written for artifact ${name}.`);
+  if (stage === "prepare") return { published: false, prepared: true, branch, head, baseSha, artifactName: name };
+  } else {
+    // ---- open: the prepared state must be exactly what was recorded ----
+    // this step must be executing the trusted revision, not the target tip
+    const running = git(["rev-parse", "HEAD"]).trim();
+    if (running !== workflowSha) throw new PublishError(`NOT published: the checkout is at ${running}, not the workflow revision ${workflowSha}; refusing to open a PR from untrusted code`);
+    try { head = git(["rev-parse", "--verify", `refs/heads/${branch}`]).trim(); } catch { head = ""; }
+    if (String(env.PREPARED_HEAD || "") !== head) throw new PublishError(`NOT published: prepared head ${JSON.stringify(env.PREPARED_HEAD)} is not the prepared branch head ${JSON.stringify(head)}`);
+    const baseSha = String(env.PREPARED_BASE_SHA || "");
+    const par = SHA40.test(baseSha) ? parentsOf(head) : [];
+    if (par.length !== 2 || par[0] !== head || par[1] !== baseSha) throw new PublishError(`NOT published: prepared head ${head} is not a single commit on the prepared ${base} tip ${JSON.stringify(baseSha)}`);
+    let rec = null;
+    try { rec = readFile(provFile); } catch { rec = null; }
+    if (rec !== record(head, baseSha)) throw new PublishError(`NOT published: provenance record at ${provFile} is missing or differs from the prepared state`);
+    // the prepared head itself must carry the measurement of that date
+    let atHead = null;
+    try { atHead = JSON.parse(git(["show", `${head}:observatory/latest.json`])).measuredDate; } catch { atHead = null; }
+    if (atHead !== D) throw new PublishError(`NOT published: latest.json at prepared head ${head} has measuredDate ${JSON.stringify(atHead)}, not the prepared ${D}; no PR opened`);
+  }
+  // the uploaded artifact (upload step outputs); no artifact, no PR
+  const artifactId = String(env.ARTIFACT_ID || ""), artifactDigest = String(env.ARTIFACT_DIGEST || "");
+  if (!/^[1-9]\d*$/.test(artifactId) || !normalizeDigest(artifactDigest))
+    throw new PublishError(`NOT published: provenance artifact upload not confirmed (id ${JSON.stringify(artifactId)}, digest ${JSON.stringify(artifactDigest)}); no PR opened. Branch kept.`);
+  let remote;
+  try { remote = json([`repos/${R}/git/matching-refs/heads/${branch}`]); }
+  catch (e) { throw new PublishError(`NOT published: could not re-read ${branch} (${String(e.message).split("\n")[0]}); no PR opened`); }
+  remote = Array.isArray(remote) ? remote.filter((r) => r.ref === `refs/heads/${branch}`) : null;
+  if (!remote || remote.length !== 1 || !remote[0].object || remote[0].object.sha !== head)
+    throw new PublishError(`NOT published: ${branch} is not exactly at the recorded head ${head}; no PR opened`);
+  reconcile("before opening a PR");
+
+  let pr;
+  try {
+    pr = json(["-X", "POST", `repos/${R}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${base}`,
+      "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nRun ${runId}, attempt ${attempt}, base ${base}, measured ${D}.\n\nProvenance artifact ${artifactId}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
+    if (typeof pr !== "number") throw new Error("response has no PR number");
+  } catch (e) {
+    // the create may or may not have happened: find out before saying anything
+    let found;
+    try { found = json([`repos/${R}/pulls?state=all&head=${encodeURIComponent(`${OWNER}:${branch}`)}&per_page=100`]); }
+    catch (e2) { throw new PublishError(`NOT published: opening the PR failed (${String(e.message).split("\n")[0]}) and whether one exists for ${branch} is UNKNOWN (${String(e2.message).split("\n")[0]}); needs human review.`); }
+    const why = String(e.message).split("\n")[0];
+    const unknown = (detail) => new PublishError(`NOT published: opening the PR failed (${why}) and the state of ${branch} is UNKNOWN (${detail}); nothing closed or merged by this step; needs human review.`);
+    // the answer must be complete and every entry must be exactly this PR:
+    // same head ref and repository, same base ref and repository
+    if (!Array.isArray(found) || found.length >= 100) throw unknown("PR lookup response incomplete or malformed");
+    if (found.some((p) => !p || typeof p.number !== "number" || !p.head || p.head.ref !== branch || !p.head.repo || p.head.repo.full_name !== R
+      || !p.base || p.base.ref !== base || !p.base.repo || p.base.repo.full_name !== R))
+      throw unknown("PR lookup returned an entry that is not exactly this branch -> base");
+    if (!found.length) throw new PublishError(`NOT published: opening the PR failed (${why}); verified that no PR exists for ${branch}. Branch kept.`);
+    // authenticate before touching anything: the exact pushed head, the App's bot
+    if (found.some((p) => !p.head || p.head.sha !== head || !p.user || p.user.login !== bot || p.user.type !== "Bot" || p.user.id !== BOT_USER_ID))
+      throw unknown(`a PR for ${branch} is not at head ${head} or not authored by ${bot} (id ${BOT_USER_ID})`);
+    const outcome = [];
+    for (const p of found) {
+      if (p.state === "open" && !p.merged_at) { try { gh(["-X", "PATCH", `repos/${R}/pulls/${p.number}`, "-f", "state=closed"]); } catch (e3) { log(`warning: close of PR #${p.number} reported: ${e3.message}`); } }
+      let now = null;
+      try { now = json([`repos/${R}/pulls/${p.number}`]); } catch { now = null; }
+      if (now && now.state === "closed" && now.merged === false) outcome.push(`#${p.number} verified closed unmerged`);
+      else if (now && now.merged === true) outcome.push(`#${p.number} IS MERGED`);
+      else outcome.push(`#${p.number} state UNKNOWN`);
+    }
+    const merged = outcome.filter((x) => /IS MERGED$/.test(x)), unknownState = outcome.filter((x) => /UNKNOWN$/.test(x));
+    if (merged.length) throw new PublishError(`opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}. A PR IS MERGED (verified); deployment NOT confirmed. Needs human review.`);
+    throw new PublishError(`NOT published: opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}.${unknownState.length ? " Outcome UNKNOWN for at least one PR; left as found." : ""} Needs human review.`);
+  }
   log(`Opened PR #${pr} (${branch} -> ${base}) at ${head}`);
+  const decision = decisionFor({ number: pr, base, artifactId, digest: artifactDigest });
+  if (!decision) throw new PublishError(`NOT published: no policy decision can be bound to PR #${pr} -> ${base} and artifact ${artifactId}`);
 
   // A result only counts if GitHub Actions produced it for this exact SHA. A
   // "verify" check from any other app, or a publication-policy status posted
@@ -65,12 +335,21 @@ async function publish(env, deps, limits = {}) {
     const runs = json([`repos/${R}/commits/${sha}/check-runs?per_page=100`]).check_runs.filter((c) => c.name === "verify");
     const alien = runs.find((c) => !c.app || c.app.slug !== "github-actions" || c.head_sha !== sha);
     if (alien) throw new PublishError(`a "verify" check on ${sha} was not produced by GitHub Actions for that SHA`);
-    const pol = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy")[0] || null; // newest first
+    const pols = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy"); // newest first
+    const pol = pols[0] || null;
     if (pol && (!pol.creator || pol.creator.login !== "github-actions[bot]"))
       throw new PublishError(`the latest publication-policy status on ${sha} was not posted by GitHub Actions`);
+    // ambiguity: the newest decision must be unique at its timestamp
+    if (pol && (typeof pol.created_at !== "string" || pols.some((x) => x !== pol && x.created_at === pol.created_at
+      && (x.state !== pol.state || x.description !== pol.description || !x.creator || x.creator.login !== pol.creator.login))))
+      throw new PublishError(`the newest publication-policy decision on ${sha} is ambiguous (missing time or conflicting statuses at the same time)`);
     const bad = runs.find((c) => c.status === "completed" && c.conclusion !== "success");
     if (bad) throw new PublishError(`verify check concluded "${bad.conclusion}" on ${sha}`);
     if (pol && (pol.state === "failure" || pol.state === "error")) throw new PublishError(`publication-policy is ${pol.state} on ${sha}: ${pol.description || ""}`);
+    // an affirmative decision counts only if it names exactly this PR, this
+    // destination and the uploaded artifact (id and digest)
+    if (pol && pol.state === "success" && pol.description !== decision)
+      throw new PublishError(`publication-policy success on ${sha} does not approve PR #${pr} -> ${base} with artifact ${artifactId} (decision ${JSON.stringify(pol.description)}; stale, other PR, other destination or other artifact)`);
     return runs.length > 0 && runs.every((c) => c.status === "completed") && !!pol && pol.state === "success";
   };
   const waitForChecks = async (sha) => {
@@ -96,6 +375,10 @@ async function publish(env, deps, limits = {}) {
       const st = pull.mergeable_state;
       if (pull.state !== "open") throw new PublishError(`PR is ${pull.state}, not open`);
       if (pull.head.sha !== sha) throw new PublishError(`PR head moved from ${sha} to ${pull.head.sha} outside this job`);
+      if (!pull.base || pull.base.ref !== base) throw new PublishError(`PR base was changed to ${pull.base.ref}, not ${base}`);
+      if (pull.number !== pr || !pull.head || pull.head.ref !== branch || !pull.user || pull.user.id !== BOT_USER_ID || pull.user.type !== "Bot"
+        || !String(pull.body || "").includes(`Provenance artifact ${artifactId}.`))
+        throw new PublishError(`PR #${pr} no longer matches this publication (number, branch ${branch}, author ${BOT_USER_ID} or artifact ${artifactId} citation)`);
       if (pull.draft) throw new PublishError("PR is a draft");
       if (st === "dirty") throw new PublishError("PR conflicts with the base branch");
       if (st === "behind") return "behind";
@@ -115,32 +398,29 @@ async function publish(env, deps, limits = {}) {
 
   let mergeSha;
   try {
-    for (let updates = 0; ; ) {
-      await waitForChecks(head);
-      if ((await waitForMergeable(head)) === "ready") {
-        if (!checksFor(head)) throw new PublishError(`checks on ${head} are no longer all successful`); // re-confirm right before merging
-        break;
-      }
-      if (++updates > L.maxUpdates) throw new PublishError(`base branch kept moving; gave up after ${L.maxUpdates} updates`);
-      log(`PR #${pr} is behind ${base}; updating the branch (attempt ${updates}) and re-verifying.`);
-      gh(["-X", "PUT", `repos/${R}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
-      const deadline = now() + L.checksTimeout;
-      for (;;) {
-        const h = json([`repos/${R}/pulls/${pr}`]).head.sha;
-        if (h !== head) { head = h; break; }
-        if (now() >= deadline) throw new PublishError("timed out waiting for the updated branch");
-        await sleep(L.interval);
-      }
-    }
+    await waitForChecks(head);
+    // The provenance artifact names this exact head SHA. Updating the branch
+    // would create a head no artifact attests, so a base that moved is not
+    // merged: the PR is closed (verified) and the next run publishes.
+    if ((await waitForMergeable(head)) !== "ready") throw new PublishError(`${base} moved after the provenance was recorded for ${head}; not updating the branch (a new head would have no provenance)`);
+    if (!checksFor(head)) throw new PublishError(`checks on ${head} are no longer all successful`); // re-confirm right before merging
     const m = json(["-X", "PUT", `repos/${R}/pulls/${pr}/merge`, "-f", `sha=${head}`, "-f", "merge_method=squash",
       "-f", `commit_title=${title} (#${pr})`]);
     if (!m.merged || !m.sha) throw new PublishError(`merge refused: ${m.message || "unknown"}`);
     mergeSha = m.sha;
   } catch (e) {
-    // close first; the explanatory comment is best-effort and independent
+    // Before claiming anything, read the PR's actual state: an error during or
+    // after the merge request does not prove the merge did not happen.
+    let now_;
+    try { now_ = json([`repos/${R}/pulls/${pr}`]); } catch (readErr) { now_ = null; }
+    if (now_ && now_.merged === true)
+      throw new PublishError(`merge outcome reconciled after an error (${e.message}): PR #${pr} IS merged as ${now_.merge_commit_sha}; deployment NOT confirmed. Needs human review.`);
+    if (!now_ || typeof now_.merged !== "boolean")
+      throw new PublishError(`NOT confirmed: ${e.message}; and the merge state of PR #${pr} is UNKNOWN (could not be re-read). PR left as is; needs human review.`);
+    // verified not merged: close first; the explanatory comment is best-effort and independent
     try { gh(["-X", "PATCH", `repos/${R}/pulls/${pr}`, "-f", "state=closed"]); }
     catch (closeErr) { log(`warning: could not close PR #${pr}: ${closeErr.message}`); }
-    try { gh(["-X", "POST", `repos/${R}/issues/${pr}/comments`, "-f", `body=Publication aborted, nothing was merged: ${e.message}`]); }
+    try { gh(["-X", "POST", `repos/${R}/issues/${pr}/comments`, "-f", `body=Publication aborted; verified not merged: ${e.message}`]); }
     catch (commentErr) { log(`warning: could not comment on PR #${pr}: ${commentErr.message}`); }
     throw new PublishError(`NOT published: ${e.message}`);
   }
@@ -194,12 +474,15 @@ function realDeps() {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     log: (s) => console.log(s),
     readFile: (p) => fs.readFileSync(p, "utf8"),
+    writeFile: (p, data) => { fs.mkdirSync(require("path").dirname(p), { recursive: true }); fs.writeFileSync(p, data, { flag: "wx" }); }, // never overwrites
+    setOutput: (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); },
     now: () => Date.now(),
   };
 }
 
 module.exports = { publish, PublishError, PATHS };
 if (require.main === module) {
+  if (!["prepare", "open"].includes(process.env.PUBLISH_STAGE)) { console.error("::error::PUBLISH_STAGE must be prepare or open"); process.exit(1); }
   publish(process.env, realDeps()).then((r) => {
     if (process.env.GITHUB_STEP_SUMMARY) require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, "```\n" + JSON.stringify(r, null, 2) + "\n```\n");
   }, (e) => { console.error(`::error::${e.message}`); process.exit(1); });
