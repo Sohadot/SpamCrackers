@@ -16,9 +16,11 @@
  * cohort, deletions, renames) fails the check. Human PRs are not restricted
  * here; they go through normal review and the `verify` check.
  *
- * Trust model: this file runs from the BASE branch via
- * .github/workflows/publication-policy.yml (`pull_request_target`, read-only
- * token). PR content is only ever read as data through the REST API, never
+ * Trust model: this file runs from the repository's DEFAULT branch via
+ * .github/workflows/publication-policy.yml (`pull_request_target` always uses
+ * the default branch's workflow and code, whatever the PR's base), with a
+ * scoped token: read-only for contents, pull requests and actions; its only
+ * write is commit statuses. PR content is only ever read as data through the REST API, never
  * checked out or executed, so an automated PR cannot weaken the policy that
  * evaluates it. Because scripts/ is not an approved path, it also guarantees
  * that the `verify` check of an automated PR runs main's own validation code.

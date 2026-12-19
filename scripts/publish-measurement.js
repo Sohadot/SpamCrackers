@@ -33,10 +33,13 @@
  *     merge commit and requires the deployed latest.json to be byte-identical
  *     (SHA-256) to latest.json in the merge commit.
  *
- * Any failure before the merge closes the PR (nothing reaches the base branch)
- * and exits nonzero. A failure after the merge exits nonzero and states that
- * the record is merged but its deployment is unconfirmed. Success is reported
- * only after the deployed bytes match.
+ * Every failure exits nonzero and reports only what it verified. Before the
+ * merge, an open PR is closed only after GitHub confirms it is not merged, and
+ * the closure is re-read before it is claimed; when GitHub's state cannot be
+ * read, the PR is left as found and the outcome is reported as UNKNOWN. A
+ * failure after the merge states that the record is merged but its
+ * deployment is unconfirmed. Success is reported only after the deployed
+ * bytes match.
  *
  * All I/O goes through injectable deps so scripts/test/publication.test.js can
  * exercise every path offline and deterministically.
@@ -90,8 +93,13 @@ async function publish(env, deps, limits = {}) {
       if (list.length < 100) return all.filter((p) => ofThisRun.test(p.head.ref));
     }
   };
-  const readJson = (path, ref) => { try { return JSON.parse(Buffer.from(gh([`repos/${R}/contents/${path}?ref=${ref}`], { raw: true })).toString("utf8")); } catch { return null; } };
+  const readRaw = (path, ref) => { try { return Buffer.from(gh([`repos/${R}/contents/${path}?ref=${ref}`], { raw: true })); } catch { return null; } };
   // Every condition must hold for "already published"; returns the problems found.
+  // All base-side reads use ONE pinned tip SHA, so a base that moves mid-check
+  // cannot mix two states. The committed record must have been ADDED by the
+  // merge commit itself and must be byte-identical at the pinned tip: any later
+  // rewrite, removal or contradiction fails closed. Legacy history is only
+  // read, never rewritten or backfilled.
   const verifyPublished = (p) => {
     const bad = [];
     let full;
@@ -104,12 +112,27 @@ async function publish(env, deps, limits = {}) {
     if (!full.user || full.user.login !== bot || full.user.type !== "Bot") bad.push(`PR #${p.number} was authored by ${full.user && full.user.login}, not ${bot}`);
     if (bad.length) return bad;
     const ms = full.merge_commit_sha;
+    let tip = null;
+    try { const r = json([`repos/${R}/git/ref/heads/${base}`]); tip = r && r.ref === `refs/heads/${base}` && r.object && r.object.sha; } catch { tip = null; }
+    if (typeof tip !== "string" || !/^\w+$/.test(tip)) return [`tip of ${base} could not be pinned to one commit`];
     let cmp = null;
-    try { cmp = json([`repos/${R}/compare/${ms}...${base}`]); } catch (e) { bad.push(`reachability of ${ms} from ${base} unreadable`); }
-    if (cmp && !["ahead", "identical"].includes(cmp.status)) bad.push(`${base} does not contain merge commit ${ms} (compare: ${cmp.status})`);
-    for (const ref of [ms, base]) for (const kind of ["history", "evidence"]) {
-      const j = readJson(`observatory/${kind}/${pd}.json`, ref);
-      if (!j || j.measuredDate !== pd) bad.push(`observatory/${kind}/${pd}.json missing or inconsistent at ${ref === ms ? "merge " + ms : base}`);
+    try { cmp = json([`repos/${R}/compare/${ms}...${tip}`]); } catch (e) { bad.push(`reachability of ${ms} from ${base} tip ${tip} unreadable`); }
+    if (cmp && !["ahead", "identical"].includes(cmp.status)) bad.push(`${base} tip ${tip} does not contain merge commit ${ms} (compare: ${cmp && cmp.status})`);
+    let files = null;
+    try { const c = json([`repos/${R}/commits/${ms}`]); files = c && Array.isArray(c.files) ? c.files : null; } catch { files = null; }
+    if (!files) bad.push(`files changed by merge ${ms} unreadable`);
+    for (const kind of ["history", "evidence"]) {
+      const path = `observatory/${kind}/${pd}.json`;
+      if (files) {
+        const hits = files.filter((f) => f && f.filename === path);
+        if (hits.length !== 1 || hits[0].status !== "added") bad.push(`${path} was not added by merge ${ms} (${hits.map((f) => f.status).join(",") || "absent"})`);
+      }
+      const atMerge = readRaw(path, ms), atTip = readRaw(path, tip);
+      let j = null;
+      try { j = atMerge && JSON.parse(atMerge.toString("utf8")); } catch { j = null; }
+      if (!j || j.measuredDate !== pd) bad.push(`${path} missing or inconsistent at merge ${ms}`);
+      else if (!atTip) bad.push(`${path} missing at ${base} tip ${tip}`);
+      else if (!atTip.equals(atMerge)) bad.push(`${path} at ${base} tip ${tip} differs from merge ${ms}`);
     }
     return bad;
   };
@@ -154,12 +177,26 @@ async function publish(env, deps, limits = {}) {
     let found;
     try { found = json([`repos/${R}/pulls?state=all&head=${encodeURIComponent(`${OWNER}:${branch}`)}&per_page=100`]); }
     catch (e2) { throw new PublishError(`NOT published: opening the PR failed (${String(e.message).split("\n")[0]}) and whether one exists for ${branch} is UNKNOWN (${String(e2.message).split("\n")[0]}); needs human review.`); }
-    const mine = (Array.isArray(found) ? found : []).filter((p) => p.head && p.head.ref === branch);
-    if (!mine.length) throw new PublishError(`NOT published: opening the PR failed (${String(e.message).split("\n")[0]}); verified that no PR exists for ${branch}. Branch kept.`);
-    for (const p of mine) if (p.state === "open" && !p.merged_at) {
-      try { gh(["-X", "PATCH", `repos/${R}/pulls/${p.number}`, "-f", "state=closed"]); } catch (e3) { log(`warning: could not close PR #${p.number}: ${e3.message}`); }
+    const why = String(e.message).split("\n")[0];
+    const unknown = (detail) => new PublishError(`NOT published: opening the PR failed (${why}) and the state of ${branch} is UNKNOWN (${detail}); nothing closed or merged by this step; needs human review.`);
+    // the answer must be complete and every entry must be exactly this PR:
+    // same head ref and repository, same base ref and repository
+    if (!Array.isArray(found) || found.length >= 100) throw unknown("PR lookup response incomplete or malformed");
+    if (found.some((p) => !p || typeof p.number !== "number" || !p.head || p.head.ref !== branch || !p.head.repo || p.head.repo.full_name !== R
+      || !p.base || p.base.ref !== base || !p.base.repo || p.base.repo.full_name !== R))
+      throw unknown("PR lookup returned an entry that is not exactly this branch -> base");
+    if (!found.length) throw new PublishError(`NOT published: opening the PR failed (${why}); verified that no PR exists for ${branch}. Branch kept.`);
+    const outcome = [];
+    for (const p of found) {
+      if (p.state === "open" && !p.merged_at) { try { gh(["-X", "PATCH", `repos/${R}/pulls/${p.number}`, "-f", "state=closed"]); } catch (e3) { log(`warning: close of PR #${p.number} reported: ${e3.message}`); } }
+      let now = null;
+      try { now = json([`repos/${R}/pulls/${p.number}`]); } catch { now = null; }
+      if (now && now.state === "closed" && now.merged === false) outcome.push(`#${p.number} verified closed unmerged`);
+      else if (now && now.merged === true) outcome.push(`#${p.number} IS MERGED`);
+      else outcome.push(`#${p.number} state UNKNOWN`);
     }
-    throw new PublishError(`NOT published: opening the PR reported an error (${String(e.message).split("\n")[0]}) but PR ${mine.map((p) => "#" + p.number).join(", ")} exists for ${branch}; closed it unmerged. Needs human review.`);
+    const sure = outcome.every((x) => /verified closed unmerged$/.test(x));
+    throw new PublishError(`NOT published: opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}.${sure ? "" : " Outcome UNKNOWN for at least one PR; left as found."} Needs human review.`);
   }
   log(`Opened PR #${pr} (${branch} -> ${base}) at ${head}`);
 

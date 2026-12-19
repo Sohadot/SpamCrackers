@@ -300,6 +300,17 @@ function fakeWorld(o = {}) {
       if (c == null) throw new Error("HTTP 404"); return c;
     }
     if (method === "GET" && /\/git\/matching-refs\/heads\//.test(p)) return JSON.stringify(o.refs || []);
+    if (method === "GET" && (m = p.match(/\/git\/ref\/heads\/(.+)$/))) {
+      w.tipReads = (w.tipReads || 0) + 1;
+      const t = typeof o.tip === "function" ? o.tip(w.tipReads) : o.tip;
+      if (t instanceof Error) throw t;
+      return JSON.stringify(t && typeof t === "object" ? t : { ref: `refs/heads/${m[1]}`, object: { sha: t || "t1" } });
+    }
+    if (method === "GET" && (m = p.match(/\/commits\/([^/?]+)$/))) {
+      const c = (o.commitFiles || {})[m[1]];
+      if (c instanceof Error) throw c;
+      return typeof c === "string" ? c : JSON.stringify({ sha: m[1], files: c || [] });
+    }
     if ((m = p.match(/commits\/([^/]+)\/check-runs/))) {
       w.checkReads[m[1]] = (w.checkReads[m[1]] || 0) + 1;
       const c = w.checks(m[1], w.t, w.checkReads[m[1]]);
@@ -317,7 +328,8 @@ function fakeWorld(o = {}) {
       const mergeable = typeof r === "object" && "mergeable" in r ? r.mergeable : st === "unknown" ? null : ["clean", "has_hooks", "unstable"].includes(st);
       if (w.readFails && w.merged) throw new Error("HTTP 502");
       const isMerged = !!(w.merged && w.mergeOk);
-      return JSON.stringify({ state: isMerged ? "closed" : (typeof r === "object" && r.prState) || "open", draft: typeof r === "object" && !!r.draft,
+      if (o.rereadAfterClose && w.closed) { const x = o.rereadAfterClose; if (x instanceof Error) throw x; return JSON.stringify(x); }
+      return JSON.stringify({ state: isMerged || w.closed ? "closed" : (typeof r === "object" && r.prState) || "open", draft: typeof r === "object" && !!r.draft,
         head: { sha: head() }, base: { ref: (typeof r === "object" && r.baseRef) || (w.pr && w.pr.base) }, mergeable_state: st, mergeable,
         merged: isMerged, merge_commit_sha: isMerged ? "m1" : null });
     }
@@ -724,8 +736,10 @@ const mergedPull = (n, ref) => pull(n, ref, { merged_at: "2026-12-18T19:29:32Z",
 const detail = (ref, over = {}) => ({ merged: true, merge_commit_sha: "bfd1176", base: { ref: "main", repo: { full_name: REPO } },
   head: { ref, repo: { full_name: REPO } }, user: { login: BOT, type: "Bot" }, ...over });
 const record = (d = D) => ({ [`observatory/history/${d}.json`]: JSON.stringify({ measuredDate: d }), [`observatory/evidence/${d}.json`]: JSON.stringify({ measuredDate: d }) });
+const added = (d = D) => [{ filename: `observatory/history/${d}.json`, status: "added" }, { filename: `observatory/evidence/${d}.json`, status: "added" }, { filename: "observatory/latest.json", status: "modified" }];
 const published = (ref, over = {}) => ({ priorPulls: [mergedPull(59, ref)], pullDetail: { 59: detail(ref, over.detail) },
-  contents: over.contents || { bfd1176: record(), main: record() }, compare: over.compare });
+  contents: over.contents || { bfd1176: record(), t1: record() }, compare: over.compare,
+  commitFiles: over.commitFiles || { bfd1176: added() }, tip: over.tip });
 const noWrites = (w) => {
   assert.ok(!w.gitCalls.some((c) => /^(push|commit|checkout)/.test(c)), "no branch, commit or push");
   assert.ok(!w.calls.some((c) => /^(POST|PUT|PATCH|DELETE) /.test(c)), "no PR created, updated, merged or closed: " + w.calls.join(", "));
@@ -750,16 +764,34 @@ test("retry: replay of a run whose earlier attempt is VERIFIED published -> 'alr
   }
 });
 
+test("retry: verification pins ONE base tip; every base-side read uses that SHA, never the moving branch name", async () => {
+  const w = fakeWorld({ ...published(`observatory/${D}-4242-1`), tip: (n) => ({ ref: "refs/heads/main", object: { sha: n === 1 ? "t1" : "t-moved" } }) });
+  await assert.rejects(publish(A2, w.deps, LIM), /already published/);
+  assert.equal(w.tipReads, 1, "tip resolved once per verification");
+  const reads = w.calls.filter((c) => /contents\/observatory\/(history|evidence)\/|compare\/bfd1176/.test(c));
+  assert.ok(reads.length === 5 && reads.every((c) => /ref=(t1|bfd1176)$|\.\.\.t1$/.test(c)), reads.join(", "));
+  assert.ok(!reads.some((c) => /ref=main$|\.\.\.main$|t-moved/.test(c)));
+  noWrites(w);
+});
+
 const conflicting = [
   ["authored by another account", { detail: { user: { login: "someone", type: "User" } } }, /authored by someone, not spamcrackers-observatory\[bot\]/],
   ["authored by a different App", { detail: { user: { login: "other-app[bot]", type: "Bot" } } }, /authored by other-app\[bot\]/],
   ["merged into another branch", { detail: { base: { ref: "observatory-canary", repo: { full_name: REPO } } } }, /merged into observatory-canary, not main/],
   ["from a fork", { detail: { head: { ref: `observatory/${D}-4242-1`, repo: { full_name: "evil/SpamCrackers" } } } }, /head repository is not/],
   ["not actually merged per GitHub", { detail: { merged: false } }, /not confirmed merged/],
-  ["merge commit not contained in the base", { compare: () => ({ status: "diverged" }) }, /does not contain merge commit bfd1176 \(compare: diverged\)/],
-  ["record missing at the merge commit", { contents: { main: record() } }, /history\/2026-11-09\.json missing or inconsistent at merge bfd1176/],
-  ["record missing at the base tip (later rewritten)", { contents: { bfd1176: record() } }, /missing or inconsistent at main/],
-  ["record with the wrong date", { contents: { bfd1176: record(), main: { ...record(), [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: "2026-11-02" }) } } }, /evidence\/2026-11-09\.json missing or inconsistent at main/],
+  ["merge commit not contained in the base", { compare: () => ({ status: "diverged" }) }, /main tip t1 does not contain merge commit bfd1176 \(compare: diverged\)/],
+  ["record missing at the merge commit", { contents: { t1: record() } }, /history\/2026-11-09\.json missing or inconsistent at merge bfd1176/],
+  ["record removed at the base tip", { contents: { bfd1176: record() } }, /history\/2026-11-09\.json missing at main tip t1/],
+  ["record rewritten at the base tip (same date, other bytes)", { contents: { bfd1176: record(), t1: { ...record(), [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: D, rewritten: true }) } } }, /evidence\/2026-11-09\.json at main tip t1 differs from merge bfd1176/],
+  ["record with the wrong date at the tip", { contents: { bfd1176: record(), t1: { ...record(), [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: "2026-11-02" }) } } }, /evidence\/2026-11-09\.json at main tip t1 differs/],
+  ["record with the wrong date at the merge", { contents: { bfd1176: { ...record(), [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: "2026-11-02" }) }, t1: record() } }, /history\/2026-11-09\.json missing or inconsistent at merge/],
+  ["record not introduced by the merge (pre-existing, modified)", { commitFiles: { bfd1176: [{ filename: `observatory/history/${D}.json`, status: "modified" }, { filename: `observatory/evidence/${D}.json`, status: "added" }] } }, /history\/2026-11-09\.json was not added by merge bfd1176 \(modified\)/],
+  ["record absent from the merge's changes", { commitFiles: { bfd1176: [{ filename: "observatory/latest.json", status: "modified" }] } }, /history\/2026-11-09\.json was not added by merge bfd1176 \(absent\).*evidence\/2026-11-09\.json was not added/],
+  ["merge's changed files unreadable", { commitFiles: { bfd1176: new Error("HTTP 502") } }, /files changed by merge bfd1176 unreadable/],
+  ["merge's changed files malformed", { commitFiles: { bfd1176: JSON.stringify({ sha: "bfd1176" }) } }, /files changed by merge bfd1176 unreadable/],
+  ["base tip unreadable", { tip: new Error("HTTP 503") }, /tip of main could not be pinned to one commit/],
+  ["base tip answer names another ref", { tip: { ref: "refs/heads/other", object: { sha: "t1" } } }, /tip of main could not be pinned/],
 ];
 for (const [label, over, re] of conflicting) {
   test(`retry: earlier merged PR ${label} -> 'conflicting evidence', never 'already published', nothing written`, async () => {
@@ -845,11 +877,46 @@ test("retry: reconciliation is read-only and complete before the branch is creat
   assert.equal(w.inventoryReads, 2, "scanned before pushing and again before opening the PR");
 });
 
-test("ambiguous create: the PR POST errors but the PR exists -> closed unmerged, reported, never merged", async () => {
-  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [{ number: 7, state: "open", merged_at: null, head: { ref: `observatory/${D}-4242-1` } }] });
-  await assert.rejects(publish(ENV, w.deps, LIM), /opening the PR reported an error \(HTTP 502\) but PR #7 exists .*closed it unmerged/);
+const exactPr = (over = {}) => ({ number: 7, state: "open", merged_at: null, head: { ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } },
+  base: { ref: "main", repo: { full_name: REPO } }, ...over });
+test("ambiguous create: the PR POST errors but the exact PR exists -> closed, closure re-read and verified, never merged", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [exactPr()] });
+  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /opening the PR reported an error \(HTTP 502\) but PR\(s\) exist .*#7 verified closed unmerged\. Needs human review/.test(e.message) && !/UNKNOWN/.test(e.message));
   assert.equal(w.closed, true); assert.equal(w.merged, null);
+  assert.ok(w.calls.lastIndexOf("GET pulls/7") > w.calls.indexOf("PATCH pulls/7"), "closure is re-read after the close");
 });
+
+test("ambiguous create: close reported but the re-read still shows it open -> UNKNOWN, never 'closed'", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [exactPr()], rereadAfterClose: { state: "open", merged: false } });
+  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /#7 state UNKNOWN.*Outcome UNKNOWN for at least one PR; left as found/.test(e.message) && !/verified closed/.test(e.message));
+  assert.equal(w.merged, null);
+});
+
+test("ambiguous create: re-read after the close fails -> UNKNOWN, never 'closed'", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [exactPr()], rereadAfterClose: new Error("HTTP 502") });
+  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /#7 state UNKNOWN/.test(e.message) && !/verified closed/.test(e.message));
+});
+
+test("ambiguous create: re-read shows the PR merged -> reported as MERGED, never 'closed'", async () => {
+  const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [exactPr()], rereadAfterClose: { state: "closed", merged: true } });
+  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /#7 IS MERGED.*Outcome UNKNOWN/.test(e.message) && !/verified closed/.test(e.message));
+});
+
+for (const [label, lookup] of [
+  ["a non-array answer", { message: "Server Error" }],
+  ["a full page (possibly truncated)", Array.from({ length: 100 }, (_, i) => exactPr({ number: 1000 + i, state: "closed" }))],
+  ["an entry for another head ref", [exactPr({ head: { ref: `observatory/${D}-4242-12`, repo: { full_name: REPO } } })]],
+  ["an entry from a fork", [exactPr({ head: { ref: `observatory/${D}-4242-1`, repo: { full_name: "evil/SpamCrackers" } } })]],
+  ["an entry for another base", [exactPr({ base: { ref: "observatory-canary", repo: { full_name: REPO } } })]],
+  ["an entry without repository identity", [{ number: 7, state: "open", head: { ref: `observatory/${D}-4242-1` } }]],
+]) {
+  test(`ambiguous create: lookup returns ${label} -> UNKNOWN, nothing closed, no 'verified none'`, async () => {
+    const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: lookup });
+    await assert.rejects(publish(ENV, w.deps, LIM), (e) => /state of observatory\/2026-11-09-4242-1 is UNKNOWN .*nothing closed or merged by this step/.test(e.message) && !/verified that no PR exists/.test(e.message));
+    assert.equal(w.closed, false); assert.equal(w.merged, null);
+    assert.ok(!w.calls.some((c) => /^PATCH /.test(c)));
+  });
+}
 
 test("ambiguous create: the PR POST errors and no PR exists -> verified none, branch kept", async () => {
   const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [] });
@@ -860,6 +927,7 @@ test("ambiguous create: the PR POST errors and no PR exists -> verified none, br
 test("ambiguous create: the PR POST errors and the lookup errors too -> UNKNOWN, no claim", async () => {
   const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: new Error("HTTP 503") });
   await assert.rejects(publish(ENV, w.deps, LIM), /whether one exists for observatory\/2026-11-09-4242-1 is UNKNOWN/);
+  assert.equal(w.closed, false);
 });
 
 test("ambiguous merge: the merge request errors but GitHub shows it merged -> reported as merged, never 'nothing was merged'", async () => {
