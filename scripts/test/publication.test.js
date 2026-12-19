@@ -409,6 +409,10 @@ function fakeWorld(o = {}) {
       if (args[0] === "checkout" && args[1] === "-b") { w.onBranch = true; w.branchBase = args[3]; w.HEAD = args[3]; return ""; }
       if (args[0] === "checkout" && args.includes("--detach")) { w.HEAD = o.detachTo || args[args.length - 1]; return ""; }
       if (args.includes("commit")) { w.HEAD = w.onBranch ? "h1" : "meas"; return ""; }
+      if (args[0] === "rev-parse" && args.some((x) => x.includes(":"))) {
+        const [ref] = args[args.length - 1].split(":"); w.blobReads = [...(w.blobReads || []), ref];
+        const b = o.blob ? o.blob(ref) : "b0".repeat(20); if (b instanceof Error) throw b; return b + "\n";
+      }
       if (args[0] === "rev-parse" && args[1] === "--verify") { if (!w.onBranch) throw new Error("fatal: Needed a single revision"); return "h1\n"; }
       if (args[0] === "rev-parse") return w.HEAD + "\n";
       if (args[0] === "diff" && args.includes("--cached")) return o.staged || "M\tobservatory/latest.json\n";
@@ -1899,3 +1903,94 @@ test("target payload: a target catalog already at the date is left untouched (no
 test("target payload: the only tracked file the CLI may rewrite is catalog.json", () => {
   assert.match(rd("scripts/publish-measurement.js"), /writeTracked: \(p, data\) => \{ if \(p !== "catalog\.json"\) throw/);
 });
+
+// =========================================================================
+// 12. GM-20261219-SC-44-MERGE-038 / DOT-28: production prior-snapshot guard
+// =========================================================================
+// main moves after the job's checkout, by a commit of its own
+function moveMain(r, mutate, msg) {
+  const d = path.join(r.root, `mover-${Math.random().toString(36).slice(2)}`);
+  G(r.root, "clone", "-q", "--branch", "main", `file://${r.origin}`, d);
+  mutate(d); G(d, "add", "-A"); G(d, "commit", "-qm", msg); G(d, "push", "-q", "origin", "main");
+  return G(r.origin, "rev-parse", "refs/heads/main");
+}
+test("lineage guard (real git): a same-date correction of main's prior record after the checkout -> refused before any push", async () => {
+  const r = divergedRepo();
+  try {
+    // DOT-28's example: the checkout measured against main's 2026-12-18 record; main then corrects that record (same date)
+    const moved = moveMain(r, (d) => put(d, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-18", corrected: true }) + "\n"), "correct 2026-12-18");
+    measureInto(r.work);
+    const x = realGitDeps(r, "main");
+    await assert.rejects(publish(x.env, x.deps, LIM), new RegExp(`main's observatory/latest\\.json changed between the measured revision ${r.main} .* and the pinned tip ${moved}`));
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/observatory/"), "", "nothing pushed");
+    assert.equal(G(r.origin, "rev-parse", "refs/heads/main"), moved);
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)").split("\n").sort().join(" "), "refs/heads/main refs/heads/observatory-canary", "no ref written on the remote");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+test("lineage guard (real git): an intervening EARLIER-dated record on main (which still passes the date check) -> refused", async () => {
+  const r = divergedRepo();
+  try {
+    moveMain(r, (d) => put(d, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-16" }) + "\n"), "earlier record");
+    measureInto(r.work);
+    const x = realGitDeps(r, "main");
+    await assert.rejects(publish(x.env, x.deps, LIM), /changed between the measured revision .* previous\/delta would not describe main's record/);
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/observatory/"), "");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+test("lineage guard (real git): main advanced by unrelated changes, prior record identical -> published on the new tip", async () => {
+  const r = divergedRepo();
+  try {
+    const moved = moveMain(r, (d) => put(d, "README.md", "unrelated\n"), "unrelated");
+    measureInto(r.work);
+    const x = realGitDeps(r, "main");
+    const res = await publish(x.env, x.deps, LIM);
+    assert.equal(res.baseSha, moved);
+    assert.equal(G(r.origin, "rev-list", "--parents", "-n", "1", res.head), `${res.head} ${moved}`);
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+test("lineage guard (real git): main's prior latest.json removed after the checkout -> refused (missing fails closed)", async () => {
+  const r = divergedRepo();
+  try {
+    moveMain(r, (d) => fs.rmSync(path.join(d, "observatory/latest.json")), "remove latest");
+    measureInto(r.work);
+    const x = realGitDeps(r, "main");
+    await assert.rejects(publish(x.env, x.deps, LIM), /prior observatory\/latest\.json could not be read .* pinned main tip .*\(unreadable\)/);
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/observatory/"), "");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+test("lineage guard (real git): the canary is not checked; a diverged canary record still publishes (isolated acceptance branch)", async () => {
+  const r = divergedRepo();
+  try {
+    assert.notEqual(G(r.origin, "rev-parse", `${r.canary}:observatory/latest.json`), G(r.origin, "rev-parse", `${r.main}:observatory/latest.json`));
+    measureInto(r.work);
+    const x = realGitDeps(r, "observatory-canary");
+    const res = await publish(x.env, x.deps, LIM);
+    assert.equal(res.baseSha, r.canary);
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+test("lineage guard: normal production reads the prior blob at the workflow revision and at the pin, equal -> proceeds", async () => {
+  const w = fakeWorld();
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  assert.deepEqual(w.blobReads, [WSHA, TIP]);
+  assert.ok(w.pushed);
+});
+test("lineage guard: canary prepare never reads the prior blobs", async () => {
+  const w = fakeWorld();
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare", PUBLISH_BASE: "observatory-canary" }, w.deps, LIM);
+  assert.equal(w.blobReads, undefined);
+  assert.ok(w.pushed);
+});
+const guardRefusals = [
+  ["blobs differ", { blob: (ref) => (ref === TIP ? "c1".repeat(20) : "b0".repeat(20)) }, /changed between the measured revision .*blob b0b0.*pinned tip .*blob c1c1/],
+  ["unreadable at the workflow revision", { blob: (ref) => (ref === TIP ? "b0".repeat(20) : new Error("fatal: path not in tree")) }, /could not be read at the workflow revision .*\(unreadable\) or the pinned main tip .*\(b0b0/],
+  ["unreadable at the pin", { blob: (ref) => (ref === TIP ? new Error("fatal") : "b0".repeat(20)) }, /could not be read .*pinned main tip .*\(unreadable\)/],
+  ["a non-hash answer", { blob: () => "main" }, /could not be read/],
+];
+for (const [name, o, re] of guardRefusals) {
+  test(`lineage guard: ${name} -> NOT published, nothing pushed, no PR`, async () => {
+    const w = fakeWorld(o);
+    await assert.rejects(publish(ENV, w.deps, LIM), re);
+    assert.equal(w.pushed, undefined); assert.equal(w.pr, undefined);
+    assert.ok(!w.gitCalls.some((c) => c.startsWith("checkout -b")), "no attempt branch built");
+  });
+}

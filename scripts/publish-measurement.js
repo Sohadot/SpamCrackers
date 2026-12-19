@@ -237,6 +237,24 @@ async function publish(env, deps, limits = {}) {
   const measured = git(["rev-parse", "HEAD"]).trim();
   try { git(["fetch", "--no-tags", "--depth=1", "origin", baseSha]); }
   catch (e) { throw new PublishError(`NOT published: could not fetch the pinned ${base} tip ${baseSha} (${String(e.message).split("\n")[0]}); nothing pushed`); }
+  // Production lineage guard (GM-20261219-SC-44-MERGE-038, DOT-28): observe.js
+  // derived previous / prevScore / delta from the checkout's tracked
+  // observatory/latest.json (the workflow revision). If main's latest.json
+  // changed between the checkout and the pin, even to a record with the same
+  // or an earlier date, those fields would describe a record that is no longer
+  // main's. So for the production target the prior latest.json must be the
+  // very same blob at the workflow revision and at the pinned tip; unrelated
+  // changes to main are fine. Missing or unreadable on either side fails
+  // closed. The canary is an isolated acceptance branch and is not checked.
+  if (production) {
+    const P = "observatory/latest.json";
+    const blob = (ref) => { try { return git(["rev-parse", "--verify", "--quiet", `${ref}:${P}`]).trim(); } catch { return ""; } };
+    const atWorkflow = blob(workflowSha), atPin = blob(baseSha);
+    if (!/^[0-9a-f]{40,64}$/.test(atWorkflow) || !/^[0-9a-f]{40,64}$/.test(atPin))
+      throw new PublishError(`NOT published: the prior ${P} could not be read at the workflow revision ${workflowSha} (${atWorkflow || "unreadable"}) or the pinned ${base} tip ${baseSha} (${atPin || "unreadable"}); nothing pushed`);
+    if (atWorkflow !== atPin)
+      throw new PublishError(`NOT published: ${base}'s ${P} changed between the measured revision ${workflowSha} (blob ${atWorkflow}) and the pinned tip ${baseSha} (blob ${atPin}); previous/delta would not describe ${base}'s record. Nothing pushed; dispatch a new run.`);
+  }
   // The payload is built for the pinned TARGET, not as a diff against the
   // trusted checkout (GM-20261219-SC-GATE-A-REMEDIATION-036): which files the
   // measurement changed on main says nothing about what the target needs. A
