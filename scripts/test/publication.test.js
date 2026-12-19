@@ -410,6 +410,7 @@ function fakeWorld(o = {}) {
       if (args[0] === "rev-parse" && args[1] === "--verify") { if (!w.onBranch) throw new Error("fatal: Needed a single revision"); return "h1\n"; }
       if (args[0] === "rev-parse") return w.HEAD + "\n";
       if (args[0] === "diff") return o.staged || "M\tobservatory/latest.json\n";
+      if (args[0] === "show") return o.showLatest !== undefined ? o.showLatest : LATEST.toString();
       if (args[0] === "rev-list") return `h1 ${w.branchBase || o.preparedBase || TIP}\n`;
       if (args[0] === "push" && o.pushFails) throw new Error("! [rejected] HEAD -> x (fetch first)\nerror: failed to push some refs");
       if (args[0] === "push") w.pushed = args[2].replace("HEAD:refs/heads/", "");
@@ -1173,7 +1174,7 @@ test("prepare stage: pushes, writes the canonical record, sets outputs, opens NO
   assert.deepEqual(r, { published: false, prepared: true, branch: `observatory/${D}-4242-1`, head: "h1", baseSha: TIP, artifactName: "observatory-provenance-4242-1-h1" });
   assert.equal(w.files["/prov/provenance.json"], buildRecord({ repo: REPO, run: "4242", attempt: "1", workflowRef: ENV.GITHUB_WORKFLOW_REF, workflowSha: WSHA,
     branch: `observatory/${D}-4242-1`, base: "main", baseSha: TIP, headSha: "h1", date: D }));
-  assert.deepEqual(w.outputs, { ready: "true", "artifact-name": "observatory-provenance-4242-1-h1", head: "h1", "base-sha": TIP, "provenance-file": "/prov/provenance.json" });
+  assert.deepEqual(w.outputs, { ready: "true", "artifact-name": "observatory-provenance-4242-1-h1", head: "h1", "base-sha": TIP, branch: `observatory/${D}-4242-1`, "provenance-file": "/prov/provenance.json" });
   assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)), "no PR before the upload");
   assert.equal(w.pushed, `observatory/${D}-4242-1`);
 });
@@ -1182,7 +1183,7 @@ test("prepare then open (separate invocations, as in the workflow): PR cites the
   const w = fakeWorld();
   await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
   const pushes = w.gitCalls.filter((c) => c.startsWith("push")).length, afterPrepare = w.gitCalls.length;
-  const r = await publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP }, w.deps, LIM);
+  const r = await publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, PREPARED_BRANCH: `observatory/${D}-4242-1` }, w.deps, LIM);
   assert.equal(r.published, true);
   assert.match(w.pr.body, /Run 4242, attempt 1, base main, measured 2026-11-09\.\n\nProvenance artifact 99\./);
   assert.equal(w.gitCalls.filter((c) => c.startsWith("push")).length, pushes, "open never pushes");
@@ -1220,7 +1221,7 @@ for (const [label, e, re] of openRefusals) {
   test(`open refuses ${label}: no PR`, async () => {
     const w = fakeWorld();
     await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
-    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, ...e }, w.deps, LIM), re);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, PREPARED_BRANCH: `observatory/${D}-4242-1`, ...e }, w.deps, LIM), re);
     assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
   });
 }
@@ -1229,7 +1230,7 @@ test("open refuses a missing or altered provenance record: no PR", async () => {
     const w = fakeWorld();
     await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
     mut(w.files);
-    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP }, w.deps, LIM), /provenance record .* missing or differs/);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, PREPARED_BRANCH: `observatory/${D}-4242-1` }, w.deps, LIM), /provenance record .* missing or differs/);
     assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
   }
 });
@@ -1488,7 +1489,7 @@ for (const [label, e] of [["no prepared tip", { PREPARED_BASE_SHA: "" }], ["anot
   test(`open refuses ${label}: no PR`, async () => {
     const w = fakeWorld();
     await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
-    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", ...e }, w.deps, LIM), /is not a single commit on the prepared main tip/);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BRANCH: `observatory/${D}-4242-1`, ...e }, w.deps, LIM), /is not a single commit on the prepared main tip/);
     assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
   });
 }
@@ -1626,6 +1627,101 @@ test("trusted code: open refuses to run from anything but the workflow revision 
   const w = fakeWorld();
   await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
   w.HEAD = TIP;
-  await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP }, w.deps, LIM), /refusing to open a PR from untrusted code/);
+  await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, PREPARED_BRANCH: `observatory/${D}-4242-1` }, w.deps, LIM), /refusing to open a PR from untrusted code/);
   assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+});
+
+// ---- HANDOFF-019 (DOT-19): open takes the prepared branch from the handoff, never the restored snapshot ----
+function sequentialGh(r, base, rec) {
+  const st = { pr: null, merged: null, calls: [] };
+  const tipOf = (b) => G(r.origin, "rev-parse", `refs/heads/${b}`);
+  st.gh = (args) => {
+    const a = args.filter((x) => !/^-[XfH]$/.test(x));
+    const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : "GET";
+    const p = a.find((x) => x.startsWith("repos/")) || "";
+    const f = Object.fromEntries(args.map((x, i) => args[i - 1] === "-f" ? x.split(/=(.*)/s).slice(0, 2) : null).filter(Boolean));
+    st.calls.push(`${method} ${p}`);
+    let m;
+    if (method === "POST" && /\/pulls$/.test(p)) { st.pr = f; return JSON.stringify({ number: 7 }); }
+    if (/\/pulls\?state=all/.test(p)) return "[]";
+    if ((m = p.match(/\/git\/matching-refs\/heads\/(.+)$/))) { try { return JSON.stringify([{ ref: `refs/heads/${m[1]}`, object: { sha: tipOf(m[1]) } }]); } catch { return "[]"; } }
+    if ((m = p.match(/\/git\/ref\/heads\/(.+)$/))) return JSON.stringify({ ref: `refs/heads/${m[1]}`, object: { sha: tipOf(m[1]) } });
+    if ((m = p.match(/commits\/([^/]+)\/check-runs/))) return JSON.stringify({ check_runs: [{ name: "verify", status: "completed", conclusion: "success", app: { slug: "github-actions" }, head_sha: m[1] }] });
+    if (/commits\/[^/]+\/statuses/.test(p)) return JSON.stringify([{ context: "publication-policy", state: "success", created_at: "2026-12-25T07:05:00Z", creator: { login: "github-actions[bot]" },
+      description: decisionFor({ number: 7, base, artifactId: "99", digest: DIG }) }]);
+    if (method === "GET" && /\/pulls\/7$/.test(p)) {
+      const head = tipOf(st.pr.head);
+      return JSON.stringify({ number: 7, state: "open", draft: false, mergeable: true, mergeable_state: "clean", user: { login: BOT, type: "Bot", id: BOT_USER_ID }, body: st.pr.body,
+        head: { sha: head, ref: st.pr.head }, base: { ref: base }, merged: false });
+    }
+    if ((m = p.match(/compare\/([^.]+)\.\.\.(.+)$/))) { const [behind, ahead] = G(r.origin, "rev-list", "--left-right", "--count", `${m[1]}...${m[2]}`).split("\t").map(Number); return JSON.stringify({ status: ahead && !behind ? "ahead" : "diverged", behind_by: behind, ahead_by: ahead }); }
+    if (method === "PUT" && /\/merge$/.test(p)) { st.merged = f; return JSON.stringify({ merged: true, sha: "m1" }); }
+    throw new Error("unexpected gh call " + method + " " + p);
+  };
+  return st;
+}
+test("handoff (real git): prepare -> restore -> open across different dates publishes the prepared branch, never one named from the restored snapshot", async () => {
+  const r = divergedRepo();
+  try {
+    // trusted checkout's tracked snapshot is 2026-12-18; the fresh measurement is MD
+    assert.equal(JSON.parse(fs.readFileSync(path.join(r.work, "observatory/latest.json"), "utf8")).measuredDate, "2026-12-18");
+    measureInto(r.work);
+    const x = realGitDeps(r, "observatory-canary");
+    const prep = await publish(x.env, x.deps, LIM);
+    const branch = `observatory/${MD}-4242-1`;
+    assert.equal(x.outputs.branch, branch);
+    // restored: the workspace again holds the OLD snapshot
+    assert.equal(JSON.parse(fs.readFileSync(path.join(r.work, "observatory/latest.json"), "utf8")).measuredDate, "2026-12-18");
+    const st = sequentialGh(r, "observatory-canary");
+    const deps = { ...x.deps, gh: st.gh };
+    const res = await publish({ ...x.env, PUBLISH_STAGE: "open", PREPARED_HEAD: x.outputs.head, PREPARED_BASE_SHA: x.outputs["base-sha"], PREPARED_BRANCH: x.outputs.branch,
+      ARTIFACT_ID: "99", ARTIFACT_DIGEST: DIG }, deps, LIM);
+    assert.equal(res.published, "canary");
+    assert.equal(st.pr.head, branch);
+    assert.match(st.pr.body, new RegExp(`Run 4242, attempt 1, base observatory-canary, measured ${MD}\\.`));
+    assert.equal(st.merged.sha, prep.head);
+    assert.ok(!st.calls.some((c) => /2026-12-18-4242/.test(c)), "no lookup of a branch named from the restored snapshot");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+test("handoff (real git): a prepared branch naming another date is rejected before any PR (record and head disagree)", async () => {
+  const r = divergedRepo();
+  try {
+    measureInto(r.work);
+    const x = realGitDeps(r, "observatory-canary");
+    await publish(x.env, x.deps, LIM);
+    const st = sequentialGh(r, "observatory-canary");
+    for (const pbranch of ["observatory/2026-12-18-4242-1", `observatory/${MD}-4242-2`, `observatory/${MD}-4243-1`, "", "observatory/x", undefined]) {
+      await assert.rejects(publish({ ...x.env, PUBLISH_STAGE: "open", PREPARED_HEAD: x.outputs.head, PREPARED_BASE_SHA: x.outputs["base-sha"], PREPARED_BRANCH: pbranch,
+        ARTIFACT_ID: "99", ARTIFACT_DIGEST: DIG }, { ...x.deps, gh: st.gh }, LIM), /NOT published/, String(pbranch));
+    }
+    assert.equal(st.pr, null, "no PR created");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+const handoffRefusals = [
+  ["no prepared branch", { PREPARED_BRANCH: "" }, {}, /prepared branch "" is missing, malformed/],
+  ["a malformed prepared branch", { PREPARED_BRANCH: "observatory/2026-11-09" }, {}, /missing, malformed/],
+  ["a prepared branch of another run", { PREPARED_BRANCH: `observatory/${D}-4243-1` }, {}, /not of run 4242 attempt 1/],
+  ["a prepared branch of another attempt", { PREPARED_BRANCH: `observatory/${D}-4242-2` }, {}, /not of run 4242 attempt 1/],
+  ["a prepared branch with another date", { PREPARED_BRANCH: "observatory/2026-11-02-4242-1" }, {}, /prepared branch head|record .* missing or differs/],
+  ["a prepared head whose latest.json has another date", {}, { showLatest: JSON.stringify({ measuredDate: "2026-11-02" }) }, /measuredDate "2026-11-02", not the prepared 2026-11-09/],
+  ["a prepared head without a readable latest.json", {}, { showLatest: "not json" }, /measuredDate null, not the prepared/],
+];
+for (const [label, e, o, re] of handoffRefusals) {
+  test(`handoff: open refuses ${label}: no PR`, async () => {
+    const w = fakeWorld(o);
+    await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, PREPARED_BRANCH: `observatory/${D}-4242-1`, ...e }, w.deps, LIM), re);
+    assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+  });
+}
+test("handoff: open never reads the workspace latest.json", async () => {
+  const w = fakeWorld();
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  const read = w.deps.readFile; let touched = false;
+  w.deps.readFile = (p) => { if (p === "observatory/latest.json") touched = true; return read(p); };
+  await publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, PREPARED_BRANCH: `observatory/${D}-4242-1` }, w.deps, LIM);
+  assert.equal(touched, false);
+});
+test("workflow: the open step receives the prepared branch from prepare", () => {
+  assert.match(stepBlock(wf("observe.yml"), "Open, gate and merge the publication PR").join("\n"), /PREPARED_BRANCH: \$\{\{ steps\.prepare\.outputs\.branch \}\}$/m);
 });

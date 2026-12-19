@@ -89,10 +89,25 @@ async function publish(env, deps, limits = {}) {
     if (deps.setOutput) deps.setOutput("ready", "false");
     return { published: false, reason: "no-change" };
   }
-  const D = JSON.parse(readFile("observatory/latest.json")).measuredDate;
   const runId = String(env.GITHUB_RUN_ID || ""), attempt = String(env.GITHUB_RUN_ATTEMPT || "");
   if (!/^\d+$/.test(runId) || !/^[1-9]\d*$/.test(attempt))
     throw new PublishError(`NOT published: GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT missing or malformed (${JSON.stringify(runId)}, ${JSON.stringify(attempt)})`);
+  // The measured date. prepare reads it from the fresh measurement in the
+  // workspace. open runs after prepare restored the trusted checkout, whose
+  // tracked latest.json is the PREVIOUS snapshot, so it must never read the
+  // workspace: it takes the prepared branch from the workflow handoff and
+  // accepts it only if it names this exact run and attempt (and, below, only
+  // if the record and the prepared head's own latest.json agree).
+  let D;
+  if (stage === "open") {
+    const pb = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)-([1-9]\d*)$/.exec(String(env.PREPARED_BRANCH || ""));
+    if (!pb || pb[2] !== runId || pb[3] !== attempt)
+      throw new PublishError(`NOT published: prepared branch ${JSON.stringify(env.PREPARED_BRANCH)} is missing, malformed or not of run ${runId} attempt ${attempt}; no PR opened`);
+    D = pb[1];
+  } else {
+    D = JSON.parse(readFile("observatory/latest.json")).measuredDate;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(D))) throw new PublishError(`NOT published: measured latest.json has no valid measuredDate (${JSON.stringify(D)}); nothing written`);
+  }
   const bot = String(env.BOT_NAME || "");
   if (!/^[a-z0-9][a-z0-9-]*\[bot\]$/.test(bot))
     throw new PublishError(`NOT published: the App bot identity (BOT_NAME from the token step) is missing or malformed (${JSON.stringify(bot)})`);
@@ -241,7 +256,7 @@ async function publish(env, deps, limits = {}) {
   reconcile(`after pushing ${branch}, before opening a PR`);
   deps.writeFile(provFile, record(head, baseSha));
   const name = artifactName(runId, attempt, head);
-  if (deps.setOutput) { deps.setOutput("ready", "true"); deps.setOutput("artifact-name", name); deps.setOutput("head", head); deps.setOutput("base-sha", baseSha); deps.setOutput("provenance-file", provFile); }
+  if (deps.setOutput) { deps.setOutput("ready", "true"); deps.setOutput("artifact-name", name); deps.setOutput("head", head); deps.setOutput("base-sha", baseSha); deps.setOutput("branch", branch); deps.setOutput("provenance-file", provFile); }
   log(`Prepared ${branch} at ${head} on ${base} tip ${baseSha}; provenance record written for artifact ${name}.`);
   if (stage === "prepare") return { published: false, prepared: true, branch, head, baseSha, artifactName: name };
   } else {
@@ -257,6 +272,10 @@ async function publish(env, deps, limits = {}) {
     let rec = null;
     try { rec = readFile(provFile); } catch { rec = null; }
     if (rec !== record(head, baseSha)) throw new PublishError(`NOT published: provenance record at ${provFile} is missing or differs from the prepared state`);
+    // the prepared head itself must carry the measurement of that date
+    let atHead = null;
+    try { atHead = JSON.parse(git(["show", `${head}:observatory/latest.json`])).measuredDate; } catch { atHead = null; }
+    if (atHead !== D) throw new PublishError(`NOT published: latest.json at prepared head ${head} has measuredDate ${JSON.stringify(atHead)}, not the prepared ${D}; no PR opened`);
   }
   // the uploaded artifact (upload step outputs); no artifact, no PR
   const artifactId = String(env.ARTIFACT_ID || ""), artifactDigest = String(env.ARTIFACT_DIGEST || "");

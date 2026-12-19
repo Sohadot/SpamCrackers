@@ -192,6 +192,7 @@ jobs:
           PROVENANCE_DIR: ${{ runner.temp }}/observatory-provenance
           PREPARED_HEAD: ${{ steps.prepare.outputs.head }}
           PREPARED_BASE_SHA: ${{ steps.prepare.outputs.base-sha }}
+          PREPARED_BRANCH: ${{ steps.prepare.outputs.branch }}
           ARTIFACT_ID: ${{ steps.provenance.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.provenance.outputs.artifact-digest }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
