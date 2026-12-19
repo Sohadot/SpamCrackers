@@ -20,7 +20,7 @@ const blocked = () => { throw new Error("network access is forbidden in offline 
 https.get = https.request = http.get = http.request = blocked;
 
 const { evaluate } = require("../publication-policy");
-const { BOT_USER_ID } = require("../provenance");
+const { BOT_USER_ID, decisionFor } = require("../provenance");
 const { publish } = require("../publish-measurement");
 const ROOT = path.resolve(__dirname, "../..");
 const rd = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -37,7 +37,7 @@ function headCatalog(mut) {
   return JSON.stringify(c, null, 2);
 }
 // ---- provenance fixtures (scripts/provenance.js), built independently here ----
-const HS = "ab".repeat(20), WSHA = "cd".repeat(20), REPO_ID = 1001, NOW = Date.parse("2026-11-09T08:00:00Z");
+const HS = "ab".repeat(20), WSHA = "cd".repeat(20), TIP = "be".repeat(20), REPO_ID = 1001, NOW = Date.parse("2026-11-09T08:00:00Z");
 const TCRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const tcrc = (b) => { let c = 0xffffffff; for (const x of b) c = TCRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
 // entries: [{ name, data, method?: 0|8, crc?, usize? }]
@@ -58,7 +58,7 @@ function zipOf(entries) {
   return Buffer.concat([...locals, cd, end]);
 }
 const provRecord = (pr, over = {}) => JSON.stringify({ schema: 1, repo: REPO, run: "4242", attempt: "1", workflowRef: `${REPO}/.github/workflows/observe.yml@refs/heads/main`,
-  workflowSha: WSHA, branch: pr.headRef, base: pr.baseRef, headSha: pr.headSha, date: D, ...over }) + "\n";
+  workflowSha: WSHA, branch: pr.headRef, base: pr.baseRef, baseSha: TIP, headSha: pr.headSha, date: D, ...over }) + "\n";
 const sha256hex = (b) => crypto.createHash("sha256").update(b).digest("hex");
 function genuineProv(pr, o = {}) {
   const archive = o.archive !== undefined ? o.archive : o.zip || zipOf([{ name: "provenance.json", data: o.record || provRecord(pr, o.recordOver), method: o.method }]);
@@ -66,7 +66,7 @@ function genuineProv(pr, o = {}) {
   const art = { id: 99, name: `observatory-provenance-4242-1-${pr.headSha}`, size_in_bytes: ab.length, expired: false,
     created_at: "2026-11-09T06:59:00Z", expires_at: "2026-11-10T06:59:00Z", digest: "sha256:" + sha256hex(ab),
     workflow_run: { id: 4242, head_sha: WSHA, repository_id: REPO_ID }, ...(o.art || {}) };
-  const prs = o.prs || [{ number: pr.number, head: { ref: pr.headRef, repo: { full_name: REPO } }, base: { ref: pr.baseRef, repo: { full_name: REPO } },
+  const prs = o.prs || [{ number: pr.number, head: { ref: pr.headRef, sha: pr.headSha, repo: { full_name: REPO } }, base: { ref: pr.baseRef, repo: { full_name: REPO } },
     user: { login: "spamcrackers-observatory[bot]", type: "Bot", id: BOT_USER_ID } }];
   return { prsForHead: o.prsForHead || { complete: true, list: prs }, artifacts: o.artifacts || { complete: true, list: [art, ...(o.extraArtifacts || [])] }, archive };
 }
@@ -86,7 +86,7 @@ function scenario(over = {}) {
     { filename: `observatory/evidence/${D}.json`, status: "added" },
     { filename: "catalog.json", status: "modified" },
   ];
-  const pr = { number: 7, headRef: `observatory/${D}-4242-1`, headSha: HS, headRepo: REPO, baseRepo: REPO, baseRef: "main",
+  const pr = { number: 7, headRef: `observatory/${D}-4242-1`, headSha: HS, headParents: [TIP], headRepo: REPO, baseRepo: REPO, baseRef: "main",
     authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", authorId: BOT_USER_ID, createdAt: "2026-11-09T07:00:00Z",
     body: `Automated Observatory publication from x.\n\nRun 4242, attempt 1, base main, measured ${D}.\n\nProvenance artifact 99.\n`, ...(over.pr || {}) };
   const run = over.run === null ? null : { id: 4242, head_sha: WSHA, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main",
@@ -104,7 +104,8 @@ const plus = (...extra) => [
 
 test("policy: genuine automated measurement PR passes", () => {
   const r = scenario();
-  assert.deepEqual(r, { automated: true, ok: true, violations: [], date: D });
+  const digest = genuineProv({ number: 7, headRef: `observatory/${D}-4242-1`, headSha: HS, baseRef: "main" }).artifacts.list[0].digest;
+  assert.deepEqual(r, { automated: true, ok: true, violations: [], date: D, decision: `approved #7 -> main artifact 99 ${digest}` });
 });
 
 test("policy: a dispatched canary publication into observatory-canary passes", () => {
@@ -325,7 +326,7 @@ function fakeWorld(o = {}) {
     const f = Object.fromEntries(args.map((x, i) => args[i - 1] === "-f" ? x.split(/=(.*)/s).slice(0, 2) : null).filter(Boolean));
     w.calls.push(`${method} ${p.replace(`repos/${REPO}/`, "")}`);
     const head = () => w.heads[w.heads.length - 1];
-    if (method === "POST" && /\/pulls$/.test(p)) { w.pr = f; if (o.createFails) throw o.createFails; return JSON.stringify({ number: 7 }); }
+    if (method === "POST" && /\/pulls$/.test(p)) { w.pr = f; w.prNumberSeen = true; if (o.createFails) throw o.createFails; return JSON.stringify({ number: 7 }); }
     let m;
     if (method === "GET" && /\/pulls\?state=all&head=/.test(p)) { if (o.headLookup instanceof Error) throw o.headLookup; return JSON.stringify(o.headLookup || []); }
     if (method === "GET" && (m = p.match(/\/pulls\?state=all.*&page=(\d+)$/))) {
@@ -349,7 +350,7 @@ function fakeWorld(o = {}) {
       w.tipReads = (w.tipReads || 0) + 1;
       const t = typeof o.tip === "function" ? o.tip(w.tipReads) : o.tip;
       if (t instanceof Error) throw t;
-      return JSON.stringify(t && typeof t === "object" ? t : { ref: `refs/heads/${m[1]}`, object: { sha: t || "t1" } });
+      return JSON.stringify(t && typeof t === "object" ? t : { ref: `refs/heads/${m[1]}`, object: { sha: t || TIP } });
     }
     if (method === "GET" && (m = p.match(/\/commits\/([^/?]+)$/))) {
       const c = (o.commitFiles || {})[m[1]];
@@ -364,7 +365,10 @@ function fakeWorld(o = {}) {
     }
     if ((m = p.match(/commits\/([^/]+)\/statuses/))) {
       const c = w.checks(m[1], w.t, w.checkReads[m[1]] || 0);
-      const list = c.statuses || (c.policy ? [{ context: "publication-policy", state: c.policy, description: "x", creator: { login: c.policyCreator || "github-actions[bot]" } }] : []);
+      const cited = /Provenance artifact (\d+)\./.exec((w.pr && w.pr.body) || "");
+      const decision = c.decision !== undefined ? c.decision : decisionFor({ number: 7, base: (w.pr && w.pr.base) || "main", artifactId: cited ? cited[1] : "0", digest: o.digest || "ef".repeat(32) });
+      const list = c.statuses || (c.policy ? [{ context: "publication-policy", state: c.policy, description: c.policy === "success" ? decision : "x",
+        created_at: "2026-11-09T07:05:00Z", creator: { login: c.policyCreator || "github-actions[bot]" } }] : []);
       return JSON.stringify(list);
     }
     if (method === "GET" && /\/pulls\/7$/.test(p)) {
@@ -374,8 +378,9 @@ function fakeWorld(o = {}) {
       if (w.readFails && w.merged) throw new Error("HTTP 502");
       const isMerged = !!(w.merged && w.mergeOk);
       if (o.rereadAfterClose && w.closed) { const x = o.rereadAfterClose; if (x instanceof Error) throw x; return JSON.stringify(x); }
-      return JSON.stringify({ state: isMerged || w.closed ? "closed" : (typeof r === "object" && r.prState) || "open", draft: typeof r === "object" && !!r.draft,
-        head: { sha: head() }, base: { ref: (typeof r === "object" && r.baseRef) || (w.pr && w.pr.base) }, mergeable_state: st, mergeable,
+      const meta = { number: 7, user: { login: "spamcrackers-observatory[bot]", type: "Bot", id: BOT_USER_ID }, body: w.pr && w.pr.body, ...(o.prMeta || {}) };
+      return JSON.stringify({ ...meta, state: isMerged || w.closed ? "closed" : (typeof r === "object" && r.prState) || "open", draft: typeof r === "object" && !!r.draft,
+        head: { sha: head(), ref: (o.prMeta && o.prMeta.headRef) || (w.pr && w.pr.head) }, base: { ref: (typeof r === "object" && r.baseRef) || (w.pr && w.pr.base) }, mergeable_state: st, mergeable,
         merged: isMerged, merge_commit_sha: isMerged ? "m1" : null });
     }
     if ((m = p.match(/compare\/([^.]+)\.\.\.(.+)$/))) {
@@ -396,8 +401,12 @@ function fakeWorld(o = {}) {
     gh: (args, opt) => route(args, opt),
     git: (args) => {
       w.gitCalls.push(args.join(" "));
+      if (o.gitHook) { const r = o.gitHook(args, w); if (r !== undefined) { if (r instanceof Error) throw r; return r; } }
       if (args[0] === "status") return o.noChange ? "" : " M observatory/latest.json\n";
-      if (args[0] === "rev-parse") return "h1\n";
+      if (args[0] === "checkout" && args[1] === "-b") { w.onBranch = true; w.branchBase = args[3]; return ""; }
+      if (args[0] === "rev-parse") return w.onBranch ? "h1\n" : "meas\n";
+      if (args[0] === "diff") return o.staged || "M\tobservatory/latest.json\n";
+      if (args[0] === "rev-list") return `h1 ${w.branchBase || o.preparedBase || TIP}\n`;
       if (args[0] === "push" && o.pushFails) throw new Error("! [rejected] HEAD -> x (fetch first)\nerror: failed to push some refs");
       if (args[0] === "push") w.pushed = args[2].replace("HEAD:refs/heads/", "");
       return "";
@@ -544,6 +553,7 @@ else if (/\\/pulls\\?state=all&head=/.test(p)) out(fx.prs);
 else if (/\\/actions\\/runs\\/4242\\/artifacts\\?/.test(p)) out(fx.artifacts);
 else if (/\\/actions\\/artifacts\\/99\\/zip$/.test(p)) process.stdout.write(Buffer.from(fx.zip, "base64"));
 else if (/\\/compare\\//.test(p)) out({ merge_base_commit: { sha: "mb" }, files: fx.files });
+else if ((m = p.match(/\\/commits\\/([0-9a-f]{40})$/))) out(fx.commit || { sha: m[1], parents: [{ sha: ${JSON.stringify("be".repeat(20))} }] });
 else if ((m = p.match(/\\/contents\\/(.+)\\?ref=(.+)$/))) { const c = (fx.contents[m[2]] || {})[m[1]]; if (c == null) process.exit(1); out(c); }
 else if (/\\/actions\\/runs\\//.test(p)) out(fx.run);
 else { process.stderr.write("forbidden call " + p); process.exit(2); }
@@ -615,7 +625,7 @@ test("policy CLI: only read endpoints plus one status POST are used", () => {
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].slice(0, 4), ["api", "-X", "POST", `repos/${REPO}/statuses/${HS}`]);
   for (const c of r.calls.filter((c) => !c.includes("-X")))
-    assert.match(c.find((a) => a.startsWith("repos/")), new RegExp(`/(pulls/7$|pulls\\?state=all&head=Sohadot%3Aobservatory%2F${D}-4242-1&per_page=100$|compare/bs\\.\\.\\.${HS}\\?|contents/observatory/|contents/catalog\\.json|actions/runs/4242$|actions/runs/4242/artifacts\\?per_page=100&page=1$|actions/artifacts/99/zip$)`));
+    assert.match(c.find((a) => a.startsWith("repos/")), new RegExp(`/(pulls/7$|pulls\\?state=all&head=Sohadot%3Aobservatory%2F${D}-4242-1&per_page=100$|compare/bs\\.\\.\\.${HS}\\?|contents/observatory/|contents/catalog\\.json|commits/${HS}$|actions/runs/4242$|actions/runs/4242/artifacts\\?per_page=100&page=1$|actions/artifacts/99/zip$)`));
 });
 
 
@@ -706,8 +716,8 @@ test("checks: publication-policy status posted by a non-Actions identity -> NOT 
 
 test("checks: only the NEWEST publication-policy status counts (older success, newer failure)", async () => {
   const w = fakeWorld({ checks: () => ({ verify: [["completed", "success"]], statuses: [
-    { context: "publication-policy", state: "failure", description: "rejected", creator: { login: "github-actions[bot]" } },
-    { context: "publication-policy", state: "success", description: "old", creator: { login: "github-actions[bot]" } }] }) });
+    { context: "publication-policy", state: "failure", description: "rejected", created_at: "2026-11-09T07:06:00Z", creator: { login: "github-actions[bot]" } },
+    { context: "publication-policy", state: "success", description: "old", created_at: "2026-11-09T07:05:00Z", creator: { login: "github-actions[bot]" } }] }) });
   await assert.rejects(publish(ENV, w.deps, LIM), /publication-policy is failure/);
   noMerge(w);
 });
@@ -787,7 +797,7 @@ const record = (d = D) => ({ [`observatory/history/${d}.json`]: JSON.stringify({
 const added = (d = D) => [{ filename: `observatory/history/${d}.json`, status: "added" }, { filename: `observatory/evidence/${d}.json`, status: "added" }, { filename: "observatory/latest.json", status: "modified" }];
 const published = (ref, over = {}) => ({ priorPulls: [mergedPull(59, ref)], pullDetail: { 59: detail(ref, over.detail) },
   contents: over.contents || { bfd1176: record(), t1: record() }, compare: over.compare,
-  commitFiles: over.commitFiles || { bfd1176: added() }, tip: over.tip });
+  commitFiles: over.commitFiles || { bfd1176: added() }, tip: over.tip || "t1" });
 const noWrites = (w) => {
   assert.ok(!w.gitCalls.some((c) => /^(push|commit|checkout)/.test(c)), "no branch, commit or push");
   assert.ok(!w.calls.some((c) => /^(POST|PUT|PATCH|DELETE) /.test(c)), "no PR created, updated, merged or closed: " + w.calls.join(", "));
@@ -1045,7 +1055,7 @@ test("provenance: genuine evidence passes (stored and deflated archives)", () =>
 
 test("provenance: the publisher's canonical record is exactly what the policy expects", () => {
   const rec = buildRecord({ repo: REPO, run: "4242", attempt: "1", workflowRef: `${REPO}/.github/workflows/observe.yml@refs/heads/main`, workflowSha: WSHA,
-    branch: P7.headRef, base: "main", headSha: HS, date: D });
+    branch: P7.headRef, base: "main", baseSha: TIP, headSha: HS, date: D });
   assert.equal(rec, provRecord(P7));
   assert.deepEqual(scenario({ prov: { record: rec } }).violations, []);
   assert.equal(artifactName("4242", "1", HS), `observatory-provenance-4242-1-${HS}`);
@@ -1063,8 +1073,8 @@ const provRejections = [
   ["PR list incomplete", { prov: { prsForHead: { complete: false, list: null } } }, /PR list for .* is incomplete/],
   ["duplicate PR from the same head (replay)", { prov: { prs: [P7, { ...P7, number: 8 }].map((x) => ({ number: x.number, head: { ref: x.headRef, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } })) } }, /2 PRs exist for .*exactly one is allowed/],
   ["the head's only PR is another number", { prov: { prs: [{ number: 8, head: { ref: P7.headRef, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } }] } }, /is #8, not #7/],
-  ["the head's PR targets another base", { prov: { prs: [{ number: 7, head: { ref: P7.headRef, repo: { full_name: REPO } }, base: { ref: "observatory-canary", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } }] } }, /does not match this head\/base exactly/],
-  ["the head's PR by another user id", { prov: { prs: [{ number: 7, head: { ref: P7.headRef, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: 1 } }] } }, /not authored by bot user 370810148/],
+  ["the head's PR targets another base", { prov: { prs: [{ number: 7, head: { ref: P7.headRef, sha: HS, repo: { full_name: REPO } }, base: { ref: "observatory-canary", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } }] } }, /does not match this head SHA\/branch\/base exactly/],
+  ["the head's PR by another user id", { prov: { prs: [{ number: 7, head: { ref: P7.headRef, sha: HS, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: 1 } }] } }, /not authored by bot user 370810148/],
   // inventory and selection
   ["artifact inventory incomplete", { prov: { artifacts: { complete: false, list: null } } }, /artifact inventory of run 4242 is incomplete/],
   ["no artifact", { prov: { artifacts: { complete: true, list: [] } } }, /no provenance artifact for run 4242 attempt 1/],
@@ -1149,17 +1159,17 @@ test("provenance archive: reading is in memory only (no filesystem access)", () 
 });
 
 test("provenance: a PR reopened after its run finished fails even with genuine evidence (event ordering)", () => {
-  rejectsProv({ run: { status: "completed" } }, /run 4242 has already completed/);
+  rejectsProv({ run: { status: "completed" } }, /run 4242 is "completed", not in_progress/);
 });
 
 // ---- publisher stages ----
 test("prepare stage: pushes, writes the canonical record, sets outputs, opens NO PR", async () => {
   const w = fakeWorld();
   const r = await publish({ ...ENV, PUBLISH_STAGE: "prepare", ARTIFACT_ID: "", ARTIFACT_DIGEST: "" }, w.deps, LIM);
-  assert.deepEqual(r, { published: false, prepared: true, branch: `observatory/${D}-4242-1`, head: "h1", artifactName: "observatory-provenance-4242-1-h1" });
+  assert.deepEqual(r, { published: false, prepared: true, branch: `observatory/${D}-4242-1`, head: "h1", baseSha: TIP, artifactName: "observatory-provenance-4242-1-h1" });
   assert.equal(w.files["/prov/provenance.json"], buildRecord({ repo: REPO, run: "4242", attempt: "1", workflowRef: ENV.GITHUB_WORKFLOW_REF, workflowSha: WSHA,
-    branch: `observatory/${D}-4242-1`, base: "main", headSha: "h1", date: D }));
-  assert.deepEqual(w.outputs, { ready: "true", "artifact-name": "observatory-provenance-4242-1-h1", head: "h1", "provenance-file": "/prov/provenance.json" });
+    branch: `observatory/${D}-4242-1`, base: "main", baseSha: TIP, headSha: "h1", date: D }));
+  assert.deepEqual(w.outputs, { ready: "true", "artifact-name": "observatory-provenance-4242-1-h1", head: "h1", "base-sha": TIP, "provenance-file": "/prov/provenance.json" });
   assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)), "no PR before the upload");
   assert.equal(w.pushed, `observatory/${D}-4242-1`);
 });
@@ -1167,12 +1177,12 @@ test("prepare stage: pushes, writes the canonical record, sets outputs, opens NO
 test("prepare then open (separate invocations, as in the workflow): PR cites the uploaded artifact", async () => {
   const w = fakeWorld();
   await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
-  const pushes = w.gitCalls.filter((c) => c.startsWith("push")).length;
-  const r = await publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1" }, w.deps, LIM);
+  const pushes = w.gitCalls.filter((c) => c.startsWith("push")).length, afterPrepare = w.gitCalls.length;
+  const r = await publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP }, w.deps, LIM);
   assert.equal(r.published, true);
   assert.match(w.pr.body, /Run 4242, attempt 1, base main, measured 2026-11-09\.\n\nProvenance artifact 99\./);
   assert.equal(w.gitCalls.filter((c) => c.startsWith("push")).length, pushes, "open never pushes");
-  assert.ok(!w.gitCalls.some((c) => /^(commit|checkout)/.test(c) && w.gitCalls.indexOf(c) >= pushes + 3), "open never commits");
+  assert.ok(!w.gitCalls.slice(afterPrepare).some((c) => /^(commit|checkout|fetch|push|add)/.test(c)), "open never commits, checks out, fetches or pushes");
 });
 
 test("no change: prepare reports ready=false so upload and open are skipped", async () => {
@@ -1206,7 +1216,7 @@ for (const [label, e, re] of openRefusals) {
   test(`open refuses ${label}: no PR`, async () => {
     const w = fakeWorld();
     await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
-    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", ...e }, w.deps, LIM), re);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP, ...e }, w.deps, LIM), re);
     assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
   });
 }
@@ -1215,7 +1225,7 @@ test("open refuses a missing or altered provenance record: no PR", async () => {
     const w = fakeWorld();
     await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
     mut(w.files);
-    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1" }, w.deps, LIM), /provenance record .* missing or differs/);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", PREPARED_BASE_SHA: TIP }, w.deps, LIM), /provenance record .* missing or differs/);
     assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
   }
 });
@@ -1290,4 +1300,296 @@ test("policy CLI: a duplicate PR from the same head -> failure", () => {
   const fx = genuineFixture(plus()); fx.prs = [...fx.prs, { ...fx.prs[0], number: 8 }];
   const r = runPolicyCli(fx);
   assert.equal(r.status, 1); assert.match(r.out, /2 PRs exist/);
+});
+
+// =========================================================================
+// 9. GM-20261219-SC-44-CLOSURE-016 (DOT-16): pinned target tip, bound
+//    decision, exact run state
+// =========================================================================
+const { execFileSync } = require("child_process");
+const { buildRecord: buildRec } = require("../provenance");
+const G = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
+const put = (dir, rel, body) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), body); };
+const MD = "2026-12-25";
+// A real repository with the live shape (DOT-16): main and observatory-canary
+// diverged from one common commit; main carries legacy measurements the
+// canary lacks, the canary carries a publication (#59) main lacks.
+function divergedRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pin-")), seed = path.join(root, "seed"), origin = path.join(root, "origin.git"), work = path.join(root, "work");
+  fs.mkdirSync(seed); G(seed, "init", "-q");
+  put(seed, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-15" }) + "\n");
+  put(seed, "observatory/history/2026-12-15.json", "{}\n"); put(seed, "catalog.json", rd("catalog.json")); put(seed, "scripts/x.js", "1\n");
+  G(seed, "add", "-A"); G(seed, "commit", "-qm", "common");
+  const common = G(seed, "rev-parse", "HEAD");
+  G(seed, "checkout", "-qb", "observatory-canary");
+  put(seed, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-18", canary: true }) + "\n");
+  put(seed, "observatory/history/2026-12-18.json", "{\"canary\":1}\n"); G(seed, "add", "-A"); G(seed, "commit", "-qm", "#59 canary publication");
+  const canary = G(seed, "rev-parse", "HEAD");
+  G(seed, "checkout", "-q", "main");
+  put(seed, "observatory/latest.json", JSON.stringify({ measuredDate: "2026-12-18" }) + "\n");
+  put(seed, "observatory/history/2026-12-18.json", "{\"main\":1}\n"); G(seed, "add", "-A"); G(seed, "commit", "-qm", "legacy measurement 1");
+  put(seed, "scripts/x.js", "2\n"); G(seed, "add", "-A"); G(seed, "commit", "-qm", "legacy 2 / code");
+  const main = G(seed, "rev-parse", "HEAD");
+  G(root, "clone", "-q", "--bare", seed, origin);
+  G(origin, "config", "uploadpack.allowReachableSHA1InWant", "true");
+  // the workflow's checkout: main, shallow, as actions/checkout does
+  G(root, "clone", "-q", "--depth=1", "--branch", "main", `file://${origin}`, work);
+  return { root, origin, work, common, canary, main };
+}
+function measureInto(work) {
+  put(work, "observatory/latest.json", JSON.stringify({ measuredDate: MD }) + "\n");
+  put(work, `observatory/history/${MD}.json`, JSON.stringify({ measuredDate: MD }) + "\n");
+  put(work, `observatory/evidence/${MD}.json`, JSON.stringify({ measuredDate: MD }) + "\n");
+  const c = JSON.parse(rd("catalog.json")); c.generated = MD; c.datasets.find((d) => d.id === "observatory").version = MD;
+  put(work, "catalog.json", JSON.stringify(c, null, 2) + "\n");
+}
+function realGitDeps(r, base, extra = {}) {
+  const files = {}, outputs = {}, calls = [];
+  const tipOf = (b) => G(r.origin, "rev-parse", `refs/heads/${b}`);
+  const deps = {
+    git: (args) => execFileSync("git", args, { cwd: r.work, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
+    gh: (args) => {
+      const p = args.find((x) => x.startsWith("repos/")) || "";
+      calls.push(p);
+      if (/\/pulls\?state=all/.test(p)) return "[]";
+      let m;
+      if ((m = p.match(/\/git\/matching-refs\/heads\/(.+)$/))) { try { return JSON.stringify([{ ref: `refs/heads/${m[1]}`, object: { sha: tipOf(m[1]) } }]); } catch { return "[]"; } }
+      if ((m = p.match(/\/git\/ref\/heads\/(.+)$/))) return JSON.stringify({ ref: `refs/heads/${m[1]}`, object: { sha: (extra.tip || tipOf)(m[1]) } });
+      throw new Error("unexpected gh call " + p);
+    },
+    readFile: (p) => { if (p in files) return files[p]; return fs.readFileSync(path.join(r.work, p), "utf8"); },
+    writeFile: (p, d) => { files[p] = d; }, setOutput: (k, v) => { outputs[k] = v; }, log: () => {}, sleep: async () => {}, now: () => 0, fetchBytes: async () => Buffer.alloc(0),
+  };
+  return { deps, files, outputs, calls, env: { ...ENV, PUBLISH_STAGE: "prepare", PUBLISH_BASE: base, ARTIFACT_ID: "", ARTIFACT_DIGEST: "" } };
+}
+
+test("pinned tip (real git, live divergent shape): canary publication is built on the canary tip, contains it, adds only the measurement", async () => {
+  const r = divergedRepo();
+  try {
+    measureInto(r.work);
+    const x = realGitDeps(r, "observatory-canary");
+    const res = await publish({ ...x.env, GITHUB_RUN_ATTEMPT: "1" }, x.deps, LIM);
+    const branch = `observatory/${MD}-4242-1`;
+    assert.equal(res.prepared, true); assert.equal(res.baseSha, r.canary);
+    const head = G(r.origin, "rev-parse", `refs/heads/${branch}`);
+    assert.equal(head, res.head);
+    // a single commit directly on the pinned canary tip: ahead 1, behind 0
+    assert.equal(G(r.origin, "rev-list", "--parents", "-n", "1", head), `${head} ${r.canary}`);
+    assert.equal(G(r.origin, "rev-list", "--left-right", "--count", `observatory-canary...${head}`), "0\t1");
+    // it changes exactly the measured files relative to the canary
+    assert.equal(G(r.origin, "diff", "--name-status", "--no-renames", r.canary, head), ["M\tcatalog.json", `A\tobservatory/evidence/${MD}.json`, `A\tobservatory/history/${MD}.json`, "M\tobservatory/latest.json"].join("\n"));
+    // trusted code from main is not carried into the canary, and #59 is preserved
+    assert.equal(G(r.origin, "show", `${head}:scripts/x.js`), "1");
+    assert.equal(G(r.origin, "show", `${head}:observatory/history/2026-12-18.json`), "{\"canary\":1}");
+    // no other ref moved: main and canary are exactly as they were
+    assert.equal(G(r.origin, "rev-parse", "refs/heads/main"), r.main);
+    assert.equal(G(r.origin, "rev-parse", "refs/heads/observatory-canary"), r.canary);
+    // the attested record names the pinned tip
+    const rec = JSON.parse(x.files[path.join("/prov", "provenance.json")]);
+    assert.equal(rec.baseSha, r.canary); assert.equal(rec.headSha, head); assert.equal(rec.base, "observatory-canary");
+    assert.equal(x.outputs["base-sha"], r.canary);
+
+    // the trusted policy accepts this exact graph (files and parents from real git)
+    const files = G(r.origin, "diff", "--name-status", "--no-renames", r.canary, head).split("\n").map((l) => { const [st, f] = l.split("\t"); return { filename: f, status: st === "A" ? "added" : "modified" }; });
+    const at = (ref) => (p) => { try { return G(r.origin, "show", `${ref}:${p}`) + "\n"; } catch { return null; } };
+    const pr = { number: 7, headRef: branch, headSha: head, headParents: [r.canary], headRepo: REPO, baseRepo: REPO, baseRef: "observatory-canary",
+      authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", authorId: BOT_USER_ID, createdAt: "2026-12-25T07:00:00Z",
+      body: `Run 4242, attempt 1, base observatory-canary, measured ${MD}.\n\nProvenance artifact 99.` };
+    const arch = zipOf([{ name: "provenance.json", data: x.files[path.join("/prov", "provenance.json")] }]);
+    const prov = genuineProv(pr, { archive: arch, art: { created_at: "2026-12-25T06:59:00Z", expires_at: "2026-12-26T06:59:00Z" } });
+    const run = { id: 4242, head_sha: WSHA, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "workflow_dispatch", status: "in_progress",
+      conclusion: null, head_branch: "main", run_attempt: 1, run_started_at: "2026-12-25T06:17:00Z", display_title: "observatory publish -> observatory-canary" };
+    const v = evaluate(pr, files, { base: at(r.canary), head: at(head) }, run, { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", repo: REPO,
+      now: Date.parse("2026-12-25T08:00:00Z"), provenance: prov, enumeration: { complete: true, expected: files.length } });
+    assert.deepEqual(v.violations, []);
+    assert.equal(v.decision, `approved #7 -> observatory-canary artifact 99 sha256:${sha256hex(arch)}`);
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("pinned tip (real git): production publication sits on the current main tip even if main moved after the checkout", async () => {
+  const r = divergedRepo();
+  try {
+    // main moves after the job checked it out
+    const seed2 = path.join(r.root, "mover"); G(r.root, "clone", "-q", `file://${r.origin}`, seed2);
+    put(seed2, "README.md", "moved\n"); G(seed2, "add", "-A"); G(seed2, "commit", "-qm", "main moved"); G(seed2, "push", "-q", "origin", "main");
+    const moved = G(r.origin, "rev-parse", "refs/heads/main");
+    measureInto(r.work);
+    const x = realGitDeps(r, "main");
+    const res = await publish(x.env, x.deps, LIM);
+    assert.equal(res.baseSha, moved);
+    assert.equal(G(r.origin, "rev-list", "--left-right", "--count", `main...${res.head}`), "0\t1");
+    assert.equal(G(r.origin, "show", `${res.head}:README.md`), "moved");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("pinned tip (real git): a measurement that would delete a file is refused before anything is pushed", async () => {
+  const r = divergedRepo();
+  try {
+    measureInto(r.work); fs.rmSync(path.join(r.work, "observatory/history/2026-12-15.json"));
+    const x = realGitDeps(r, "observatory-canary");
+    await assert.rejects(publish(x.env, x.deps, LIM), /must only add or modify .*\(D observatory\/history\/2026-12-15\.json\)/);
+    assert.equal(G(r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/observatory/"), "");
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("pinned tip (real git): the pin is read once; a target that moves after the pin is not followed (head stays on the pinned tip)", async () => {
+  const r = divergedRepo();
+  try {
+    measureInto(r.work);
+    let reads = 0;
+    const x = realGitDeps(r, "observatory-canary", { tip: () => { reads++; return r.canary; } });
+    const res = await publish(x.env, x.deps, LIM);
+    assert.equal(reads, 1, "tip pinned exactly once");
+    assert.equal(res.baseSha, r.canary);
+  } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("pinned tip: target moved after the pin -> PR behind -> closed verified unmerged, never updated, nothing merged (canary)", async () => {
+  const w = fakeWorld({ mergeable: () => "behind" });
+  const env = { ...ENV, PUBLISH_BASE: "observatory-canary" };
+  await assert.rejects(publish(env, w.deps, LIM), /observatory-canary moved after the provenance was recorded .*not updating the branch/);
+  assert.equal(w.merged, null); assert.equal(w.closed, true);
+  assert.ok(!w.calls.some((c) => /update-branch/.test(c)));
+  assert.equal(w.branchBase, TIP, "built on the pinned tip");
+});
+
+const pinRefusals = [
+  ["the target tip cannot be read", { tip: new Error("HTTP 502") }, /tip of main could not be pinned/],
+  ["the target tip is not an exact SHA", { tip: "main" }, /tip of main could not be pinned/],
+  ["the tip answer names another ref", { tip: { ref: "refs/heads/other", object: { sha: TIP } } }, /tip of main could not be pinned/],
+  ["a staged deletion", { staged: "M\tobservatory/latest.json\nD\tobservatory/history/2026-11-02.json\n" }, /must only add or modify/],
+  ["a staged rename-like entry", { staged: "R100\ta\tb\n" }, /must only add or modify/],
+  ["the pinned tip cannot be fetched", { gitHook: (a) => a[0] === "fetch" ? new Error("fatal: couldn't find remote ref") : undefined }, /could not fetch the pinned main tip/],
+  ["a commit whose parent is not the pinned tip", { gitHook: (a) => a[0] === "rev-list" ? `h1 ${"aa".repeat(20)}\n` : undefined }, /is not a single commit on the pinned main tip/],
+  ["a merge commit (two parents)", { gitHook: (a) => a[0] === "rev-list" ? `h1 ${TIP} ${"aa".repeat(20)}\n` : undefined }, /is not a single commit on the pinned main tip/],
+  ["extra changes relative to the tip", { gitHook: (a) => a[0] === "diff" && !a.includes("--cached") ? "M\tobservatory/latest.json\nM\tscripts/verify.js\n" : undefined }, /would change .*scripts\/verify\.js.*not exactly the measured files/],
+];
+for (const [label, o, re] of pinRefusals) {
+  test(`pinned tip: ${label} -> NOT published, nothing pushed, no record`, async () => {
+    const w = fakeWorld(o);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM), re);
+    assert.ok(!w.gitCalls.some((c) => c.startsWith("push")), "nothing pushed");
+    assert.deepEqual(w.files, {}); assert.ok(!w.calls.some((c) => /^(POST|PUT|PATCH)/.test(c)));
+  });
+}
+
+for (const [label, e] of [["no prepared tip", { PREPARED_BASE_SHA: "" }], ["another prepared tip", { PREPARED_BASE_SHA: "aa".repeat(20) }]]) {
+  test(`open refuses ${label}: no PR`, async () => {
+    const w = fakeWorld();
+    await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", ...e }, w.deps, LIM), /is not a single commit on the prepared main tip/);
+    assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+  });
+}
+test("workflow: the open step receives the prepared target tip", () => {
+  assert.match(stepBlock(wf("observe.yml"), "Open, gate and merge the publication PR").join("\n"), /PREPARED_BASE_SHA: \$\{\{ steps\.prepare\.outputs\.base-sha \}\}$/m);
+});
+
+// ---- the publisher consumes only a decision bound to its PR, destination and artifact ----
+const DIG = "ef".repeat(32);
+const ok = (over = {}) => decisionFor({ number: 7, base: "main", artifactId: "99", digest: DIG, ...over });
+const wrongDecisions = [
+  ["a decision for another PR number (same head)", ok({ number: 8 })],
+  ["a decision for another destination", ok({ base: "observatory-canary" })],
+  ["a decision for another artifact id", ok({ artifactId: "98" })],
+  ["a decision for another artifact digest", ok({ digest: "00".repeat(32) })],
+  ["a stale generic approval", `Automated publication ${D}: only approved measurement artifacts.`],
+  ["an empty description", ""],
+];
+for (const [label, decision] of wrongDecisions) {
+  test(`decision: success with ${label} -> NOT merged, closed`, async () => {
+    const w = fakeWorld({ checks: () => ({ verify: [["completed", "success"]], policy: "success", decision }) });
+    await assert.rejects(publish(ENV, w.deps, LIM), /publication-policy success on h1 does not approve PR #7 -> main with artifact 99/);
+    noMerge(w);
+  });
+}
+test("decision: the exact bound decision is accepted (and the digest may be reported with or without the sha256: prefix)", async () => {
+  for (const d of [DIG, `sha256:${DIG}`]) {
+    const w = fakeWorld();
+    const r = await publish({ ...ENV, ARTIFACT_DIGEST: d }, w.deps, LIM);
+    assert.equal(r.published, true);
+  }
+});
+test("decision: two newest policy statuses at the same time that disagree -> ambiguous, NOT merged", async () => {
+  const st = (state, description) => ({ context: "publication-policy", state, description, created_at: "2026-11-09T07:05:00Z", creator: { login: "github-actions[bot]" } });
+  const w = fakeWorld({ checks: () => ({ verify: [["completed", "success"]], statuses: [st("success", ok()), st("success", ok({ number: 8 }))] }) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /newest publication-policy decision on h1 is ambiguous/);
+  noMerge(w);
+});
+test("decision: newest policy status without a timestamp -> ambiguous, NOT merged", async () => {
+  const w = fakeWorld({ checks: () => ({ verify: [["completed", "success"]], statuses: [{ context: "publication-policy", state: "success", description: ok(), creator: { login: "github-actions[bot]" } }] }) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /ambiguous/);
+  noMerge(w);
+});
+test("decision: an older bound success does not count when a newer status names another PR", async () => {
+  const w = fakeWorld({ checks: () => ({ verify: [["completed", "success"]], statuses: [
+    { context: "publication-policy", state: "success", description: ok({ number: 8 }), created_at: "2026-11-09T07:06:00Z", creator: { login: "github-actions[bot]" } },
+    { context: "publication-policy", state: "success", description: ok(), created_at: "2026-11-09T07:05:00Z", creator: { login: "github-actions[bot]" } }] }) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /does not approve PR #7/);
+  noMerge(w);
+});
+for (const [label, prMeta] of [
+  ["its body no longer cites the artifact", { body: "edited" }],
+  ["its author is no longer the App's bot user", { user: { login: "spamcrackers-observatory[bot]", type: "Bot", id: 1 } }],
+  ["its head branch differs", { headRef: "observatory/other" }],
+  ["another PR number answers", { number: 8 }],
+]) {
+  test(`current PR metadata: ${label} -> NOT merged, closed`, async () => {
+    const w = fakeWorld({ prMeta });
+    await assert.rejects(publish(ENV, w.deps, LIM), /no longer matches this publication/);
+    noMerge(w);
+  });
+}
+test("decision text: bounded to GitHub's 140-character status description; malformed parts give no decision", () => {
+  const long = decisionFor({ number: 9999999, base: "observatory-canary", artifactId: "999999999999", digest: DIG });
+  assert.ok(long && long.length <= 140, String(long && long.length));
+  assert.equal(decisionFor({ number: 7, base: "x".repeat(80), artifactId: "99", digest: DIG }), null);
+  for (const bad of [{ number: 0 }, { number: "7" }, { base: "" }, { base: "main; x" }, { artifactId: "0" }, { artifactId: "9x" }, { digest: "abc" }])
+    assert.equal(decisionFor({ number: 7, base: "main", artifactId: "99", digest: DIG, ...bad }), null, JSON.stringify(bad));
+});
+
+// ---- policy: exact head, parents and run state ----
+const policyBinding = [
+  ["the head branch's only PR is listed at another head SHA", { prov: { prs: [{ number: 7, head: { ref: `observatory/${D}-4242-1`, sha: "00".repeat(20), repo: { full_name: REPO } },
+    base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } }] } }, /does not match this head SHA\/branch\/base exactly/],
+  ["the head commit's parents are unreadable", { pr: { headParents: null } }, /does not have exactly one known parent \(unreadable\)/],
+  ["the head commit is a merge (two parents)", { pr: { headParents: [TIP, "aa".repeat(20)] } }, /exactly one known parent \(2\)/],
+  ["the head was built on another commit than the attested tip", { pr: { headParents: ["aa".repeat(20)] } }, /provenance baseSha is "bebe.*expected "aaaa/],
+  ["the record names a malformed tip", { prov: { recordOver: { baseSha: "main" } }, pr: { headParents: ["main"] } }, /one known parent|baseSha is not an exact commit SHA/],
+  ["the cited run is queued", { run: { status: "queued" } }, /run 4242 is "queued", not in_progress/],
+  ["the cited run is waiting", { run: { status: "waiting" } }, /run 4242 is "waiting", not in_progress/],
+  ["the cited run state is missing", { run: { status: undefined } }, /not in_progress/],
+  ["the cited run is in_progress yet already concluded", { run: { status: "in_progress", conclusion: "success" } }, /inconsistent state/],
+];
+for (const [label, over, re] of policyBinding) test(`policy binding: ${label} -> rejected, no decision`, () => {
+  const r = scenario(over);
+  assert.equal(r.ok, false); assert.equal(r.decision, undefined);
+  assert.ok(r.violations.some((x) => re.test(x)), JSON.stringify(r.violations));
+});
+test("policy binding: the decision names the PR's own number, destination, artifact id and digest", () => {
+  const can = scenario({ run: { event: "workflow_dispatch", display_title: "observatory publish -> observatory-canary" },
+    pr: { number: 12, baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.\n\nProvenance artifact 99.` },
+    prov: { prs: [{ number: 12, head: { ref: `observatory/${D}-4242-1`, sha: HS, repo: { full_name: REPO } }, base: { ref: "observatory-canary", repo: { full_name: REPO } },
+      user: { type: "Bot", id: BOT_USER_ID } }] } });
+  assert.deepEqual(can.violations, []);
+  assert.match(can.decision, /^approved #12 -> observatory-canary artifact 99 sha256:[0-9a-f]{64}$/);
+});
+test("policy CLI: success status carries exactly the bound decision; the head commit is read for its parents", () => {
+  const fx = genuineFixture(plus());
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 0, r.out);
+  const digest = fx.artifacts.artifacts[0].digest;
+  assert.equal(field(statusPost(r.calls), "description"), `approved #7 -> main artifact 99 ${digest}`);
+  assert.ok(r.calls.some((c) => c.includes(`repos/${REPO}/commits/${HS}`)));
+});
+test("policy CLI: a head commit with two parents (not built on the pinned tip) -> failure", () => {
+  const fx = genuineFixture(plus()); fx.commit = { sha: HS, parents: [{ sha: TIP }, { sha: "aa".repeat(20) }] };
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 1); assert.equal(field(statusPost(r.calls), "state"), "failure");
+  assert.match(r.out, /exactly one known parent \(2\)/);
+});
+test("policy CLI: a commit answer for another SHA is not trusted -> failure", () => {
+  const fx = genuineFixture(plus()); fx.commit = { sha: "00".repeat(20), parents: [{ sha: TIP }] };
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 1); assert.match(r.out, /parent \(unreadable\)/);
 });

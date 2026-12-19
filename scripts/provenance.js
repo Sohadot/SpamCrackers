@@ -24,9 +24,34 @@
  *  - The artifact is made before the PR exists, so it cannot name the PR
  *    number. The PR is bound by: the artifact must predate the PR and name
  *    its exact head SHA, branch and base; the PR body must cite the artifact
- *    id; the cited run attempt must still be in progress; and the head branch
- *    must have exactly one PR, ever. A same-head duplicate or a reopened PR
- *    after the run finished therefore fails.
+ *    id; the cited run attempt must be exactly in_progress; and the head branch
+ *    must have exactly one PR, ever, at that exact head. A same-head duplicate
+ *    or a reopened PR after the run finished therefore fails.
+ *  - Target pinning (GM-20261219-SC-44-CLOSURE-016): the job measures on the
+ *    trusted default-branch checkout, then builds the publication commit on
+ *    the target branch's tip as pinned by SHA (baseSha) before attestation.
+ *    The record names that tip, and the policy requires the PR head's only
+ *    parent to be it. A target that moves after the pin is never followed:
+ *    the PR is behind, closed verified unmerged, and nothing is published.
+ *  - Decision binding: a passing policy posts the exact decision text
+ *    decisionFor({ number, base, artifactId, digest }) as its status
+ *    description, on the exact head SHA. The publisher merges only on a
+ *    success whose text equals the decision for ITS PR number, destination
+ *    and uploaded artifact id/digest; any other text (stale, another PR,
+ *    another destination, another artifact) or an ambiguous newest status
+ *    fails closed.
+ *
+ * Residual risk, stated, not overclaimed: this is operational content
+ * authorization under a single trusted publisher model (the default-branch
+ * revision of observe.yml, publication-policy.yml and scripts/, the App's bot
+ * account, GitHub Actions statuses and the artifact service). The record
+ * authorizes the prepared content, branch, target tip, destination and
+ * intended attempt. It is NOT independent cryptographic attestation of which
+ * process created the PR; the PR is bound by the stable App author, the one
+ * PR ever for its attempt branch, the artifact citation and timing, and the
+ * bound policy decision. A status description is writable by anyone holding
+ * statuses: write on the repository with the github-actions identity; that
+ * boundary is the existing one and is not widened here.
  *
  * Pure functions only; no network, no filesystem.
  */
@@ -44,11 +69,22 @@ const MAX_ARCHIVE = 4096;   // bytes, the whole zip
 const MAX_ENTRY = 2048;     // bytes, provenance.json uncompressed
 const RETENTION_MS = 24 * 3600e3;
 const SHA_RE = /^[0-9a-f]{40}$/;
-const KEYS = ["schema", "repo", "run", "attempt", "workflowRef", "workflowSha", "branch", "base", "headSha", "date"];
+const KEYS = ["schema", "repo", "run", "attempt", "workflowRef", "workflowSha", "branch", "base", "baseSha", "headSha", "date"];
+const MAX_STATUS_DESCRIPTION = 140; // GitHub commit status description limit
 
 const artifactName = (run, attempt, headSha) => `observatory-provenance-${run}-${attempt}-${headSha}`;
 const attemptPrefix = (run, attempt) => `observatory-provenance-${run}-${attempt}-`;
 const workflowRefFor = (repo, branch) => `${repo}/.github/workflows/observe.yml@refs/heads/${branch}`;
+const normalizeDigest = (d) => { const m = /^(?:sha256:)?([0-9a-f]{64})$/.exec(String(d || "")); return m ? `sha256:${m[1]}` : null; };
+// The one affirmative decision text: posted by the policy, required verbatim by
+// the publisher. Returns null when any part is malformed or the text would not
+// fit GitHub's status description (then nothing can be approved).
+function decisionFor({ number, base, artifactId, digest }) {
+  const d = normalizeDigest(digest);
+  if (!Number.isInteger(number) || number <= 0 || !/^[A-Za-z0-9._/-]+$/.test(String(base || "")) || !/^[1-9]\d*$/.test(String(artifactId)) || !d) return null;
+  const s = `approved #${number} -> ${base} artifact ${artifactId} ${d}`;
+  return s.length <= MAX_STATUS_DESCRIPTION ? s : null;
+}
 
 // canonical bytes: fixed key order, no whitespace, trailing newline
 function buildRecord(f) {
@@ -115,7 +151,7 @@ function readSingleEntryZip(buf) {
  * as this design can prove it; see the header for the limits).
  *
  * ctx: { repo, defaultBranch, runId, attempt, date, now,
- *        pr:   { number, headRef, headSha, baseRef, createdAt, body },
+ *        pr:   { number, headRef, headSha, headParents, baseRef, createdAt, body },
  *        run:  { id, head_sha, run_started_at, repository: { id, full_name } },
  *        prsForHead: { complete, list }   (every PR ever opened from headRef)
  *        artifacts:  { complete, list }   (every artifact of the run)
@@ -140,9 +176,9 @@ function checkProvenance(ctx) {
   else {
     const x = P.list[0];
     if (!x || x.number !== pr.number) v.push(`the PR for ${pr.headRef} is #${x && x.number}, not #${pr.number}`);
-    else if (!x.head || x.head.ref !== pr.headRef || !x.head.repo || x.head.repo.full_name !== repo
+    else if (!x.head || x.head.ref !== pr.headRef || x.head.sha !== pr.headSha || !x.head.repo || x.head.repo.full_name !== repo
       || !x.base || x.base.ref !== pr.baseRef || !x.base.repo || x.base.repo.full_name !== repo)
-      v.push(`the PR for ${pr.headRef} does not match this head/base exactly`);
+      v.push(`the PR for ${pr.headRef} does not match this head SHA/branch/base exactly`);
     else if (!x.user || x.user.id !== BOT_USER_ID || x.user.type !== "Bot") v.push(`the PR for ${pr.headRef} is not authored by bot user ${BOT_USER_ID}`);
   }
 
@@ -193,15 +229,21 @@ function checkProvenance(ctx) {
         else {
           const keys = Object.keys(rec).sort().join(","), wantKeys = [...KEYS].sort().join(",");
           if (keys !== wantKeys) v.push(`provenance record fields are ${keys}, not ${wantKeys}`);
+          // the publication commit was built on the pinned target tip: its only parent
+          const parents = Array.isArray(pr.headParents) ? pr.headParents : null;
+          if (!parents || parents.length !== 1 || !SHA_RE.test(String(parents[0])))
+            v.push(`PR head ${pr.headSha} does not have exactly one known parent (${parents ? parents.length : "unreadable"})`);
           const expect = { schema: SCHEMA, repo, run: String(runId), attempt: String(attempt), workflowRef: workflowRefFor(repo, def),
-            workflowSha: run && run.head_sha, branch: pr.headRef, base: pr.baseRef, headSha: pr.headSha, date };
+            workflowSha: run && run.head_sha, branch: pr.headRef, base: pr.baseRef, baseSha: parents && parents.length === 1 ? parents[0] : null, headSha: pr.headSha, date };
           for (const k of KEYS) if (rec[k] !== expect[k]) v.push(`provenance ${k} is ${JSON.stringify(rec[k])}, expected ${JSON.stringify(expect[k])}`);
+          if (!SHA_RE.test(String(rec.baseSha))) v.push("provenance baseSha is not an exact commit SHA");
         }
       }
     }
   }
+  if (ctx.out && art && !v.length) ctx.out.artifact = { id: art.id, digest: art.digest };
   return v;
 }
 
-module.exports = { SCHEMA, BOT_USER_ID, ENTRY, MAX_ARCHIVE, MAX_ENTRY, KEYS, artifactName, attemptPrefix, workflowRefFor,
-  buildRecord, readSingleEntryZip, crc32, checkProvenance };
+module.exports = { SCHEMA, BOT_USER_ID, ENTRY, MAX_ARCHIVE, MAX_ENTRY, MAX_STATUS_DESCRIPTION, KEYS, artifactName, attemptPrefix, workflowRefFor,
+  normalizeDigest, decisionFor, buildRecord, readSingleEntryZip, crc32, checkProvenance };

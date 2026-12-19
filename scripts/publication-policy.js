@@ -28,7 +28,7 @@
  * evaluate() is pure and deterministic; the CLI below only gathers its inputs.
  */
 "use strict";
-const { BOT_USER_ID, checkProvenance, attemptPrefix, MAX_ARCHIVE } = require("./provenance");
+const { BOT_USER_ID, checkProvenance, attemptPrefix, decisionFor, MAX_ARCHIVE } = require("./provenance");
 
 const BRANCH_RE = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)-([1-9]\d*)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -36,14 +36,15 @@ const TITLE_RE = /^observatory publish -> (main|observatory-canary)$/; // observ
 const OBSERVE_WORKFLOW = ".github/workflows/observe.yml";
 
 /**
- * pr:    { number, headRef, headSha, headRepo, baseRepo, baseRef, authorLogin, authorType, authorId, createdAt, body }
+ * pr:    { number, headRef, headSha, headParents, headRepo, baseRepo, baseRef, authorLogin, authorType, authorId, createdAt, body }
  * files: [{ filename, status, previous_filename? }]  (compare merge-base...head)
  * read:  { base(path) -> string|null, head(path) -> string|null }
  * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt, run_started_at, display_title } | null
  * opts:  { botLogin, defaultBranch, repo, now,
  *          provenance: { prsForHead: { complete, list }, artifacts: { complete, list }, archive } }
  *        (see scripts/provenance.js; missing provenance evidence fails closed)
- * -> { automated, ok, violations[], date }
+ * -> { automated, ok, violations[], date, decision? }  (decision: the exact status
+ *    description the publisher requires; set only for a passing automated PR)
  */
 function evaluate(pr, files, read, run, opts = {}) {
   const v = [];
@@ -64,6 +65,7 @@ function evaluate(pr, files, read, run, opts = {}) {
   // the stable user id of the App's bot account (not the App id): a renamed
   // or recycled login cannot pass
   if (pr.authorId !== BOT_USER_ID) v.push(`automated publication must be authored by bot user id ${BOT_USER_ID}, not ${JSON.stringify(pr.authorId)}`);
+  const out = {};
   const m = BRANCH_RE.exec(pr.headRef || "");
   if (!m) v.push(`branch "${pr.headRef}" is not observatory/<YYYY-MM-DD>-<run id>-<run attempt>`);
   const D = m ? m[1] : null;
@@ -74,7 +76,10 @@ function evaluate(pr, files, read, run, opts = {}) {
     else {
       if (run.path !== OBSERVE_WORKFLOW) v.push(`run ${m[2]} is ${run.path}, not ${OBSERVE_WORKFLOW}`);
       if (!["schedule", "workflow_dispatch"].includes(run.event)) v.push(`run ${m[2]} was triggered by ${run.event}`);
-      if (run.status === "completed") v.push(`run ${m[2]} has already completed`);
+      // the cited attempt must be running right now, consistently: exactly
+      // in_progress (not queued, waiting or completed) and not yet concluded
+      if (run.status !== "in_progress") v.push(`run ${m[2]} is ${JSON.stringify(run.status)}, not in_progress${run.status === "completed" ? " (has already completed)" : ""}`);
+      else if (run.conclusion != null) v.push(`run ${m[2]} reports in_progress with conclusion ${JSON.stringify(run.conclusion)} (inconsistent state)`);
       if (run.head_branch !== (opts.defaultBranch || "main")) v.push(`run ${m[2]} ran on ${run.head_branch}, not ${opts.defaultBranch || "main"}`);
       if (String(run.run_attempt) !== m[3]) v.push(`branch cites attempt ${m[3]} of run ${m[2]}, but the run is on attempt ${run.run_attempt}`);
       // the PR must have been opened during the cited attempt (observatory
@@ -100,7 +105,7 @@ function evaluate(pr, files, read, run, opts = {}) {
       const pv = opts.provenance;
       if (!pv) v.push(`provenance evidence for run ${m[2]} attempt ${m[3]} was not gathered`);
       else for (const x of checkProvenance({ repo: opts.repo || pr.baseRepo, defaultBranch: opts.defaultBranch || "main", runId: m[2], attempt: m[3],
-        date: m[1], now: opts.now, pr, run, prsForHead: pv.prsForHead, artifacts: pv.artifacts, archive: pv.archive })) v.push(x);
+        date: m[1], now: opts.now, pr, run, prsForHead: pv.prsForHead, artifacts: pv.artifacts, archive: pv.archive, out })) v.push(x);
     }
   }
 
@@ -151,7 +156,13 @@ function evaluate(pr, files, read, run, opts = {}) {
       }
     }
   }
-  return { automated: true, ok: v.length === 0, violations: v, date: D };
+  // the affirmative decision names exactly this PR, destination and artifact
+  let decision = null;
+  if (v.length === 0) {
+    decision = out.artifact ? decisionFor({ number: pr.number, base: pr.baseRef, artifactId: out.artifact.id, digest: out.artifact.digest }) : null;
+    if (!decision) v.push(`no decision can be bound to PR #${pr.number} -> ${pr.baseRef} and its provenance artifact`);
+  }
+  return v.length === 0 ? { automated: true, ok: true, violations: v, date: D, decision } : { automated: true, ok: false, violations: v, date: D };
 }
 
 /* ---------------- CLI (GitHub Actions, base-branch code only) ---------------- */
@@ -180,6 +191,9 @@ function cli() {
   const files = [...byName.values()];
   const at = (ref) => (p) => { try { return gh([`repos/${repo}/contents/${p}?ref=${ref}`], true); } catch { return null; } };
   const m = BRANCH_RE.exec(pull.head.ref);
+  // the exact head commit's parents (the pinned target tip it was built on)
+  let headParents = null;
+  if (m) { try { const c = JSON.parse(gh([`repos/${repo}/commits/${headSha}`])); if (c && c.sha === headSha && Array.isArray(c.parents)) headParents = c.parents.map((x) => x && x.sha); } catch { headParents = null; } }
   let run = null;
   if (m) { try { run = JSON.parse(gh([`repos/${repo}/actions/runs/${m[2]}`])); } catch { run = null; } }
   // provenance evidence (scripts/provenance.js); every read fails closed
@@ -209,7 +223,7 @@ function cli() {
     provenance = { prsForHead, artifacts, archive };
   }
   const res = evaluate(
-    { number: pull.number, headRef: pull.head.ref, headSha, headRepo: pull.head.repo ? pull.head.repo.full_name : null, baseRepo: pull.base.repo.full_name,
+    { number: pull.number, headRef: pull.head.ref, headSha, headParents, headRepo: pull.head.repo ? pull.head.repo.full_name : null, baseRepo: pull.base.repo.full_name,
       baseRef: pull.base.ref, authorLogin: pull.user.login, authorType: pull.user.type, authorId: pull.user.id, createdAt: pull.created_at, body: pull.body },
     files, { base: at(mergeBase), head: at(headSha) }, run,
     { botLogin: env.BOT_LOGIN || "", defaultBranch: pull.base.repo.default_branch, repo, now: Date.now(), provenance,
@@ -217,7 +231,7 @@ function cli() {
 
   const state = res.ok ? "success" : "failure";
   const desc = !res.automated ? "Not an automated publication: normal review applies."
-    : res.ok ? `Automated publication ${res.date}: only approved measurement artifacts.`
+    : res.ok ? res.decision
     : `Rejected: ${res.violations[0]}`.slice(0, 139);
   console.log(`PR #${number} head ${headSha} automated=${res.automated} -> ${state}`);
   for (const x of res.violations) console.log("  ✗ " + x);

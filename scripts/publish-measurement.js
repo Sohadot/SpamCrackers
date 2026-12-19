@@ -22,17 +22,21 @@
  *     Runs are serialized by the workflow's concurrency group (one
  *     observatory run, including re-run attempts, at a time); this scan is
  *     a check, not an atomic reservation;
- *  1. stage "prepare": commits the measurement to
+ *  1. stage "prepare": pins the target branch's tip ONCE by SHA, builds one
+ *     commit directly on that tip holding exactly the measured files (the
+ *     measurement itself ran on the trusted default-branch checkout), as
  *     observatory/<date>-<run id>-<run attempt> (unique per attempt, so a
  *     rerun never collides with an earlier attempt's branch), pushes it
  *     (never forced) and writes the provenance record for that exact head
- *     (scripts/provenance.js). The workflow then uploads the record as a
+ *     and tip (scripts/provenance.js). The workflow then uploads the record as a
  *     one-day run-scoped artifact with a pinned action;
  *     stage "open": only after a confirmed upload, re-checks that the branch
  *     and record are exactly as prepared, reconciles again, and opens a PR
  *     that records the run, attempt, base, date and the artifact id;
  *  2. waits until, on that exact head SHA, every "verify" check run succeeded
- *     and the trusted "publication-policy" status is success. If the base
+ *     and the newest trusted "publication-policy" status is a success whose
+ *     description is exactly the decision for this PR number, destination and
+ *     uploaded artifact id/digest (provenance.decisionFor). If the base
  *     moved meanwhile it does NOT update the branch (the new head would have
  *     no provenance): the PR is closed, verified unmerged, and nothing is
  *     published;
@@ -56,9 +60,10 @@
 "use strict";
 const crypto = require("crypto");
 const path = require("path");
-const { BOT_USER_ID, artifactName, buildRecord, workflowRefFor, ENTRY } = require("./provenance");
+const { BOT_USER_ID, artifactName, buildRecord, workflowRefFor, decisionFor, normalizeDigest, ENTRY } = require("./provenance");
 
 const PATHS = ["observatory/latest.json", "observatory/history", "observatory/evidence", "catalog.json"];
+const SHA40 = /^[0-9a-f]{40}$/;
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
 class PublishError extends Error {}
@@ -100,7 +105,10 @@ async function publish(env, deps, limits = {}) {
   const provDir = String(env.PROVENANCE_DIR || "");
   if (!provDir) throw new PublishError("NOT published: PROVENANCE_DIR is not set");
   const provFile = path.join(provDir, ENTRY);
-  const record = (headSha) => buildRecord({ repo: R, run: runId, attempt, workflowRef, workflowSha, branch, base, headSha, date: D });
+  const record = (headSha, baseSha) => buildRecord({ repo: R, run: runId, attempt, workflowRef, workflowSha, branch, base, baseSha, headSha, date: D });
+  const ident = ["-c", `user.name=${bot}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`];
+  // the publication commit must sit directly on the pinned target tip
+  const parentsOf = (ref) => git(["rev-list", "--parents", "-n", "1", ref]).trim().split(/\s+/);
   const title = `Observatory: weekly measurement ${D}`;
 
   // ---- reconciliation (read-only) ----
@@ -188,32 +196,60 @@ async function publish(env, deps, limits = {}) {
   existing = existing.filter((r) => r.ref === `refs/heads/${branch}`);
   if (existing.length) throw new PublishError(`NOT published: branch ${branch} already exists (at ${existing[0].object && existing[0].object.sha}); not overwriting it.`);
 
-  git(["checkout", "-b", branch]);
+  // ---- build the publication commit on the pinned target tip ----
+  // The measurement ran on the trusted default-branch checkout. The target
+  // (main, or the canary, whose history may differ) is pinned ONCE by SHA,
+  // and the commit is built directly on that tip with exactly the measured
+  // files, so the head contains the target and differs from it only by the
+  // measurement. Nothing from the target is merged into production and no
+  // ref other than the new attempt branch is written. If the target moves
+  // after this pin, the PR is behind and is closed (never updated).
+  let baseSha = null;
+  try { const r = json([`repos/${R}/git/ref/heads/${base}`]); baseSha = r && r.ref === `refs/heads/${base}` && r.object && r.object.sha; }
+  catch (e) { baseSha = null; }
+  if (typeof baseSha !== "string" || !SHA40.test(baseSha)) throw new PublishError(`NOT published: tip of ${base} could not be pinned to one exact commit; nothing written`);
   git(["add", "--", ...PATHS]);
-  git(["-c", `user.name=${bot}`, "-c", `user.email=${env.BOT_EMAIL || "observatory@spamcrackers.com"}`,
-    "commit", "-m", title]);
+  const changes = git(["diff", "--cached", "--name-status", "--no-renames", "HEAD", "--", ...PATHS]).split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const odd = changes.filter((c) => c.length !== 2 || !["A", "M"].includes(c[0]));
+  if (!changes.length || odd.length) throw new PublishError(`NOT published: the measurement must only add or modify ${PATHS.join(", ")} (${odd.map((c) => c.join(" ")).join("; ") || "no change staged"}); nothing pushed`);
+  const files = changes.map((c) => c[1]).sort();
+  git([...ident, "commit", "-m", title]); // local only: the measured tree on the trusted checkout
+  const measured = git(["rev-parse", "HEAD"]).trim();
+  try { git(["fetch", "--no-tags", "--depth=1", "origin", baseSha]); }
+  catch (e) { throw new PublishError(`NOT published: could not fetch the pinned ${base} tip ${baseSha} (${String(e.message).split("\n")[0]}); nothing pushed`); }
+  git(["checkout", "-b", branch, baseSha]);
+  git(["checkout", measured, "--", ...files]);
+  git([...ident, "commit", "-m", title]);
+  head = git(["rev-parse", "HEAD"]).trim();
+  const par = parentsOf("HEAD");
+  if (par.length !== 2 || par[0] !== head || par[1] !== baseSha) throw new PublishError(`NOT published: ${branch} head ${head} is not a single commit on the pinned ${base} tip ${baseSha} (${par.join(" ")}); nothing pushed`);
+  const onTip = git(["diff", "--name-status", "--no-renames", baseSha, "HEAD"]).split("\n").filter(Boolean).map((l) => l.split("\t"));
+  if (onTip.some((c) => c.length !== 2 || !["A", "M"].includes(c[0])) || onTip.map((c) => c[1]).sort().join("\n") !== files.join("\n"))
+    throw new PublishError(`NOT published: on the pinned ${base} tip the commit would change ${onTip.map((c) => c.join(" ")).join("; ") || "nothing"}, not exactly the measured files; nothing pushed`);
   try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
   catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${String(e.message).split("\n")[0]}); no PR opened, nothing overwritten.`); }
-  head = git(["rev-parse", "HEAD"]).trim();
   // the inventory may have changed while we measured and pushed: check again
   // (the pushed branch is left in place as evidence; it is never deleted)
   reconcile(`after pushing ${branch}, before opening a PR`);
-  deps.writeFile(provFile, record(head));
+  deps.writeFile(provFile, record(head, baseSha));
   const name = artifactName(runId, attempt, head);
-  if (deps.setOutput) { deps.setOutput("ready", "true"); deps.setOutput("artifact-name", name); deps.setOutput("head", head); deps.setOutput("provenance-file", provFile); }
-  log(`Prepared ${branch} at ${head}; provenance record written for artifact ${name}.`);
-  if (stage === "prepare") return { published: false, prepared: true, branch, head, artifactName: name };
+  if (deps.setOutput) { deps.setOutput("ready", "true"); deps.setOutput("artifact-name", name); deps.setOutput("head", head); deps.setOutput("base-sha", baseSha); deps.setOutput("provenance-file", provFile); }
+  log(`Prepared ${branch} at ${head} on ${base} tip ${baseSha}; provenance record written for artifact ${name}.`);
+  if (stage === "prepare") return { published: false, prepared: true, branch, head, baseSha, artifactName: name };
   } else {
     // ---- open: the prepared state must be exactly what was recorded ----
     head = git(["rev-parse", "HEAD"]).trim();
     if (String(env.PREPARED_HEAD || "") !== head) throw new PublishError(`NOT published: prepared head ${JSON.stringify(env.PREPARED_HEAD)} is not the checked-out ${head}`);
+    const baseSha = String(env.PREPARED_BASE_SHA || "");
+    const par = SHA40.test(baseSha) ? parentsOf("HEAD") : [];
+    if (par.length !== 2 || par[0] !== head || par[1] !== baseSha) throw new PublishError(`NOT published: prepared head ${head} is not a single commit on the prepared ${base} tip ${JSON.stringify(baseSha)}`);
     let rec = null;
     try { rec = readFile(provFile); } catch { rec = null; }
-    if (rec !== record(head)) throw new PublishError(`NOT published: provenance record at ${provFile} is missing or differs from the prepared state`);
+    if (rec !== record(head, baseSha)) throw new PublishError(`NOT published: provenance record at ${provFile} is missing or differs from the prepared state`);
   }
   // the uploaded artifact (upload step outputs); no artifact, no PR
   const artifactId = String(env.ARTIFACT_ID || ""), artifactDigest = String(env.ARTIFACT_DIGEST || "");
-  if (!/^[1-9]\d*$/.test(artifactId) || !/^(sha256:)?[0-9a-f]{64}$/.test(artifactDigest))
+  if (!/^[1-9]\d*$/.test(artifactId) || !normalizeDigest(artifactDigest))
     throw new PublishError(`NOT published: provenance artifact upload not confirmed (id ${JSON.stringify(artifactId)}, digest ${JSON.stringify(artifactDigest)}); no PR opened. Branch kept.`);
   let remote;
   try { remote = json([`repos/${R}/git/matching-refs/heads/${branch}`]); }
@@ -259,6 +295,8 @@ async function publish(env, deps, limits = {}) {
     throw new PublishError(`NOT published: opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}.${unknownState.length ? " Outcome UNKNOWN for at least one PR; left as found." : ""} Needs human review.`);
   }
   log(`Opened PR #${pr} (${branch} -> ${base}) at ${head}`);
+  const decision = decisionFor({ number: pr, base, artifactId, digest: artifactDigest });
+  if (!decision) throw new PublishError(`NOT published: no policy decision can be bound to PR #${pr} -> ${base} and artifact ${artifactId}`);
 
   // A result only counts if GitHub Actions produced it for this exact SHA. A
   // "verify" check from any other app, or a publication-policy status posted
@@ -267,12 +305,21 @@ async function publish(env, deps, limits = {}) {
     const runs = json([`repos/${R}/commits/${sha}/check-runs?per_page=100`]).check_runs.filter((c) => c.name === "verify");
     const alien = runs.find((c) => !c.app || c.app.slug !== "github-actions" || c.head_sha !== sha);
     if (alien) throw new PublishError(`a "verify" check on ${sha} was not produced by GitHub Actions for that SHA`);
-    const pol = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy")[0] || null; // newest first
+    const pols = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy"); // newest first
+    const pol = pols[0] || null;
     if (pol && (!pol.creator || pol.creator.login !== "github-actions[bot]"))
       throw new PublishError(`the latest publication-policy status on ${sha} was not posted by GitHub Actions`);
+    // ambiguity: the newest decision must be unique at its timestamp
+    if (pol && (typeof pol.created_at !== "string" || pols.some((x) => x !== pol && x.created_at === pol.created_at
+      && (x.state !== pol.state || x.description !== pol.description || !x.creator || x.creator.login !== pol.creator.login))))
+      throw new PublishError(`the newest publication-policy decision on ${sha} is ambiguous (missing time or conflicting statuses at the same time)`);
     const bad = runs.find((c) => c.status === "completed" && c.conclusion !== "success");
     if (bad) throw new PublishError(`verify check concluded "${bad.conclusion}" on ${sha}`);
     if (pol && (pol.state === "failure" || pol.state === "error")) throw new PublishError(`publication-policy is ${pol.state} on ${sha}: ${pol.description || ""}`);
+    // an affirmative decision counts only if it names exactly this PR, this
+    // destination and the uploaded artifact (id and digest)
+    if (pol && pol.state === "success" && pol.description !== decision)
+      throw new PublishError(`publication-policy success on ${sha} does not approve PR #${pr} -> ${base} with artifact ${artifactId} (decision ${JSON.stringify(pol.description)}; stale, other PR, other destination or other artifact)`);
     return runs.length > 0 && runs.every((c) => c.status === "completed") && !!pol && pol.state === "success";
   };
   const waitForChecks = async (sha) => {
@@ -299,6 +346,9 @@ async function publish(env, deps, limits = {}) {
       if (pull.state !== "open") throw new PublishError(`PR is ${pull.state}, not open`);
       if (pull.head.sha !== sha) throw new PublishError(`PR head moved from ${sha} to ${pull.head.sha} outside this job`);
       if (!pull.base || pull.base.ref !== base) throw new PublishError(`PR base was changed to ${pull.base.ref}, not ${base}`);
+      if (pull.number !== pr || !pull.head || pull.head.ref !== branch || !pull.user || pull.user.id !== BOT_USER_ID || pull.user.type !== "Bot"
+        || !String(pull.body || "").includes(`Provenance artifact ${artifactId}.`))
+        throw new PublishError(`PR #${pr} no longer matches this publication (number, branch ${branch}, author ${BOT_USER_ID} or artifact ${artifactId} citation)`);
       if (pull.draft) throw new PublishError("PR is a draft");
       if (st === "dirty") throw new PublishError("PR conflicts with the base branch");
       if (st === "behind") return "behind";

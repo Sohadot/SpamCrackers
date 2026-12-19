@@ -22,11 +22,12 @@ run-name: observatory publish -> ${{ inputs.base || 'main' }}
 #
 # PR mode: this job never pushes to the base
 # branch. scripts/publish-measurement.js first reconciles earlier attempts of
-# the same run (an already-published run is not published again), commits the
-# measurement to observatory/<date>-<run id>-<run attempt>, uploads a one-day
+# the same run (an already-published run is not published again), pins the
+# target branch's tip by SHA and commits the measurement directly on it as
+# observatory/<date>-<run id>-<run attempt>, uploads a one-day
 # provenance artifact naming that exact head (scripts/provenance.js), then
 # opens a PR citing it with a GitHub App installation token, waits for "verify" (verify.yml) and the
-# trusted "publication-policy" status (publication-policy.yml, which
+# trusted "publication-policy" decision bound to that PR, base and artifact (publication-policy.yml, which
 # pull_request_target always runs from the DEFAULT branch, whatever the PR's
 # base) on the exact head SHA, and merges pinned to that SHA. For the
 # production base (main) it then requires the deployed latest.json to be
@@ -190,6 +191,7 @@ jobs:
           PUBLISH_STAGE: open
           PROVENANCE_DIR: ${{ runner.temp }}/observatory-provenance
           PREPARED_HEAD: ${{ steps.prepare.outputs.head }}
+          PREPARED_BASE_SHA: ${{ steps.prepare.outputs.base-sha }}
           ARTIFACT_ID: ${{ steps.provenance.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.provenance.outputs.artifact-digest }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
