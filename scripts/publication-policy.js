@@ -28,6 +28,7 @@
  * evaluate() is pure and deterministic; the CLI below only gathers its inputs.
  */
 "use strict";
+const { BOT_USER_ID, checkProvenance, attemptPrefix, MAX_ARCHIVE } = require("./provenance");
 
 const BRANCH_RE = /^observatory\/(\d{4}-\d{2}-\d{2})-(\d+)-([1-9]\d*)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -35,11 +36,13 @@ const TITLE_RE = /^observatory publish -> (main|observatory-canary)$/; // observ
 const OBSERVE_WORKFLOW = ".github/workflows/observe.yml";
 
 /**
- * pr:    { headRef, headRepo, baseRepo, baseRef, authorLogin, authorType, createdAt, body }
+ * pr:    { number, headRef, headSha, headRepo, baseRepo, baseRef, authorLogin, authorType, authorId, createdAt, body }
  * files: [{ filename, status, previous_filename? }]  (compare merge-base...head)
  * read:  { base(path) -> string|null, head(path) -> string|null }
  * run:   workflow run cited by the branch name: { path, event, status, head_branch, run_attempt, run_started_at, display_title } | null
- * opts:  { botLogin, defaultBranch }
+ * opts:  { botLogin, defaultBranch, repo, now,
+ *          provenance: { prsForHead: { complete, list }, artifacts: { complete, list }, archive } }
+ *        (see scripts/provenance.js; missing provenance evidence fails closed)
  * -> { automated, ok, violations[], date }
  */
 function evaluate(pr, files, read, run, opts = {}) {
@@ -58,6 +61,9 @@ function evaluate(pr, files, read, run, opts = {}) {
   if (!opts.botLogin) v.push("the publisher App identity (OBSERVATORY_APP_BOT_LOGIN) is not configured");
   else if (pr.authorLogin !== opts.botLogin || pr.authorType !== "Bot")
     v.push(`automated publication must be authored by ${opts.botLogin}, not ${pr.authorLogin} (${pr.authorType})`);
+  // the stable user id of the App's bot account (not the App id): a renamed
+  // or recycled login cannot pass
+  if (pr.authorId !== BOT_USER_ID) v.push(`automated publication must be authored by bot user id ${BOT_USER_ID}, not ${JSON.stringify(pr.authorId)}`);
   const m = BRANCH_RE.exec(pr.headRef || "");
   if (!m) v.push(`branch "${pr.headRef}" is not observatory/<YYYY-MM-DD>-<run id>-<run attempt>`);
   const D = m ? m[1] : null;
@@ -90,6 +96,11 @@ function evaluate(pr, files, read, run, opts = {}) {
       // the App wrote run, attempt, base and date into the PR body; they must agree
       const claim = `Run ${m[2]}, attempt ${m[3]}, base ${pr.baseRef}, measured ${m[1]}.`;
       if (!String(pr.body || "").includes(claim)) v.push(`PR body does not state "${claim}"`);
+      // exact attempt: the run-scoped provenance artifact (scripts/provenance.js)
+      const pv = opts.provenance;
+      if (!pv) v.push(`provenance evidence for run ${m[2]} attempt ${m[3]} was not gathered`);
+      else for (const x of checkProvenance({ repo: opts.repo || pr.baseRepo, defaultBranch: opts.defaultBranch || "main", runId: m[2], attempt: m[3],
+        date: m[1], now: opts.now, pr, run, prsForHead: pv.prsForHead, artifacts: pv.artifacts, archive: pv.archive })) v.push(x);
     }
   }
 
@@ -150,6 +161,7 @@ function cli() {
   const repo = env.REPO, number = env.PR_NUMBER;
   const gh = (args, raw) => execFileSync("gh", ["api", ...(raw ? ["-H", "Accept: application/vnd.github.raw"] : []), ...args],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  const ghBytes = (args) => execFileSync("gh", ["api", ...args], { encoding: "buffer", maxBuffer: MAX_ARCHIVE + 1, stdio: ["ignore", "pipe", "pipe"] });
   const pull = JSON.parse(gh([`repos/${repo}/pulls/${number}`]));
   const headSha = pull.head.sha;
   // files changed between the merge base and this exact head SHA; any sign of
@@ -170,11 +182,37 @@ function cli() {
   const m = BRANCH_RE.exec(pull.head.ref);
   let run = null;
   if (m) { try { run = JSON.parse(gh([`repos/${repo}/actions/runs/${m[2]}`])); } catch { run = null; } }
+  // provenance evidence (scripts/provenance.js); every read fails closed
+  let provenance = null;
+  if (m && run) {
+    const owner = repo.split("/")[0];
+    const prsForHead = { complete: false, list: null };
+    try {
+      const l = JSON.parse(gh([`repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${pull.head.ref}`)}&per_page=100`]));
+      if (Array.isArray(l) && l.length < 100) { prsForHead.complete = true; prsForHead.list = l; }
+    } catch { /* incomplete */ }
+    const artifacts = { complete: false, list: null };
+    try {
+      const all = [];
+      for (let page = 1; page <= 10; page++) {
+        const r = JSON.parse(gh([`repos/${repo}/actions/runs/${m[2]}/artifacts?per_page=100&page=${page}`]));
+        if (!r || !Array.isArray(r.artifacts) || !Number.isInteger(r.total_count)) break;
+        all.push(...r.artifacts);
+        if (r.artifacts.length < 100) { if (all.length === r.total_count) { artifacts.complete = true; artifacts.list = all; } break; }
+      }
+    } catch { /* incomplete */ }
+    let archive = null;
+    const mine = artifacts.complete ? artifacts.list.filter((a) => a && typeof a.name === "string" && a.name.startsWith(attemptPrefix(m[2], m[3]))) : [];
+    if (mine.length === 1 && Number.isInteger(mine[0].id) && mine[0].size_in_bytes <= MAX_ARCHIVE) {
+      try { archive = ghBytes([`repos/${repo}/actions/artifacts/${mine[0].id}/zip`]); } catch { archive = null; }
+    }
+    provenance = { prsForHead, artifacts, archive };
+  }
   const res = evaluate(
-    { headRef: pull.head.ref, headRepo: pull.head.repo ? pull.head.repo.full_name : null, baseRepo: pull.base.repo.full_name,
-      baseRef: pull.base.ref, authorLogin: pull.user.login, authorType: pull.user.type, createdAt: pull.created_at, body: pull.body },
+    { number: pull.number, headRef: pull.head.ref, headSha, headRepo: pull.head.repo ? pull.head.repo.full_name : null, baseRepo: pull.base.repo.full_name,
+      baseRef: pull.base.ref, authorLogin: pull.user.login, authorType: pull.user.type, authorId: pull.user.id, createdAt: pull.created_at, body: pull.body },
     files, { base: at(mergeBase), head: at(headSha) }, run,
-    { botLogin: env.BOT_LOGIN || "", defaultBranch: pull.base.repo.default_branch,
+    { botLogin: env.BOT_LOGIN || "", defaultBranch: pull.base.repo.default_branch, repo, now: Date.now(), provenance,
       enumeration: { complete: complete && !!mergeBase, expected: pull.changed_files } });
 
   const state = res.ok ? "success" : "failure";

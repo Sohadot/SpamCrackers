@@ -23,8 +23,9 @@ run-name: observatory publish -> ${{ inputs.base || 'main' }}
 # PR mode: this job never pushes to the base
 # branch. scripts/publish-measurement.js first reconciles earlier attempts of
 # the same run (an already-published run is not published again), commits the
-# measurement to observatory/<date>-<run id>-<run attempt>, opens a PR with a
-# GitHub App installation token, waits for "verify" (verify.yml) and the
+# measurement to observatory/<date>-<run id>-<run attempt>, uploads a one-day
+# provenance artifact naming that exact head (scripts/provenance.js), then
+# opens a PR citing it with a GitHub App installation token, waits for "verify" (verify.yml) and the
 # trusted "publication-policy" status (publication-policy.yml, which
 # pull_request_target always runs from the DEFAULT branch, whatever the PR's
 # base) on the exact head SHA, and merges pinned to that SHA. For the
@@ -153,9 +154,44 @@ jobs:
           fi
           echo "Published measurement commit $(git rev-parse --short HEAD) to $(git rev-parse --abbrev-ref HEAD)."
 
-      - name: Publish through a verified pull request
+      - name: Prepare the publication branch and its provenance record
         if: env.PR_MODE == 'true'
+        # PR mode, exact-attempt provenance (scripts/provenance.js): prepare and
+        # push the attempt branch, upload a one-day run-scoped record of its
+        # exact head, and only then open the PR. Each step runs only if the one
+        # before it succeeded; no upload, no PR.
+        id: prepare
         env:
+          PUBLISH_STAGE: prepare
+          PROVENANCE_DIR: ${{ runner.temp }}/observatory-provenance
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PUBLISH_BASE: ${{ inputs.base || 'main' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BOT_NAME: ${{ steps.app.outputs.app-slug }}[bot]
+        run: node scripts/publish-measurement.js
+
+      - name: Upload the run-scoped provenance artifact
+        if: env.PR_MODE == 'true' && steps.prepare.outputs.ready == 'true'
+        id: provenance
+        # v4.6.2; pinned by SHA (verify against the release before merging)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.prepare.outputs.artifact-name }}
+          path: ${{ steps.prepare.outputs.provenance-file }}
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: false
+
+      - name: Open, gate and merge the publication PR
+        if: env.PR_MODE == 'true' && steps.prepare.outputs.ready == 'true'
+        env:
+          PUBLISH_STAGE: open
+          PROVENANCE_DIR: ${{ runner.temp }}/observatory-provenance
+          PREPARED_HEAD: ${{ steps.prepare.outputs.head }}
+          ARTIFACT_ID: ${{ steps.provenance.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.provenance.outputs.artifact-digest }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           PUBLISH_BASE: ${{ inputs.base || 'main' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

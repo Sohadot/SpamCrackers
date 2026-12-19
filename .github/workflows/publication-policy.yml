@@ -16,7 +16,9 @@ name: publication-policy
 #    passed through env and handled by Node.
 #  - Minimal token: read-only except statuses: write (to post the result).
 #    persist-credentials: false keeps the token out of .git/config.
-#  - No caches, no artifacts, no secrets.
+#  - No caches, no secrets, and no artifacts of its own. It READS (actions:
+#    read) the one provenance artifact of the cited observatory run, in
+#    memory only, size-capped, never written to disk or executed.
 
 on:
   pull_request_target:

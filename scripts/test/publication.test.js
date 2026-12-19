@@ -20,6 +20,7 @@ const blocked = () => { throw new Error("network access is forbidden in offline 
 https.get = https.request = http.get = http.request = blocked;
 
 const { evaluate } = require("../publication-policy");
+const { BOT_USER_ID } = require("../provenance");
 const { publish } = require("../publish-measurement");
 const ROOT = path.resolve(__dirname, "../..");
 const rd = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -35,6 +36,41 @@ function headCatalog(mut) {
   if (mut) mut(c);
   return JSON.stringify(c, null, 2);
 }
+// ---- provenance fixtures (scripts/provenance.js), built independently here ----
+const HS = "ab".repeat(20), WSHA = "cd".repeat(20), REPO_ID = 1001, NOW = Date.parse("2026-11-09T08:00:00Z");
+const TCRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const tcrc = (b) => { let c = 0xffffffff; for (const x of b) c = TCRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+// entries: [{ name, data, method?: 0|8, crc?, usize? }]
+function zipOf(entries) {
+  const locals = [], centrals = []; let off = 0;
+  for (const e of entries) {
+    const data = Buffer.from(e.data), method = e.method || 0;
+    const comp = method === 8 ? require("zlib").deflateRawSync(data) : data;
+    const name = Buffer.from(e.name), crc = e.crc ?? tcrc(data), usize = e.usize ?? data.length;
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(e.flags || 0, 6); lh.writeUInt16LE(method, 8);
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(usize, 22); lh.writeUInt16LE(name.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(e.flags || 0, 8); ch.writeUInt16LE(method, 10);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(usize, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
+    const local = Buffer.concat([lh, name, comp]); locals.push(local); centrals.push(Buffer.concat([ch, name])); off += local.length;
+  }
+  const cd = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+const provRecord = (pr, over = {}) => JSON.stringify({ schema: 1, repo: REPO, run: "4242", attempt: "1", workflowRef: `${REPO}/.github/workflows/observe.yml@refs/heads/main`,
+  workflowSha: WSHA, branch: pr.headRef, base: pr.baseRef, headSha: pr.headSha, date: D, ...over }) + "\n";
+const sha256hex = (b) => crypto.createHash("sha256").update(b).digest("hex");
+function genuineProv(pr, o = {}) {
+  const archive = o.archive !== undefined ? o.archive : o.zip || zipOf([{ name: "provenance.json", data: o.record || provRecord(pr, o.recordOver), method: o.method }]);
+  const ab = Buffer.isBuffer(archive) ? archive : Buffer.alloc(0);
+  const art = { id: 99, name: `observatory-provenance-4242-1-${pr.headSha}`, size_in_bytes: ab.length, expired: false,
+    created_at: "2026-11-09T06:59:00Z", expires_at: "2026-11-10T06:59:00Z", digest: "sha256:" + sha256hex(ab),
+    workflow_run: { id: 4242, head_sha: WSHA, repository_id: REPO_ID }, ...(o.art || {}) };
+  const prs = o.prs || [{ number: pr.number, head: { ref: pr.headRef, repo: { full_name: REPO } }, base: { ref: pr.baseRef, repo: { full_name: REPO } },
+    user: { login: "spamcrackers-observatory[bot]", type: "Bot", id: BOT_USER_ID } }];
+  return { prsForHead: o.prsForHead || { complete: true, list: prs }, artifacts: o.artifacts || { complete: true, list: [art, ...(o.extraArtifacts || [])] }, archive };
+}
+
 function scenario(over = {}) {
   const head = {
     "observatory/latest.json": JSON.stringify({ measuredDate: D, domains: [] }),
@@ -50,13 +86,14 @@ function scenario(over = {}) {
     { filename: `observatory/evidence/${D}.json`, status: "added" },
     { filename: "catalog.json", status: "modified" },
   ];
-  const pr = { headRef: `observatory/${D}-4242-1`, headRepo: REPO, baseRepo: REPO, baseRef: "main",
-    authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", createdAt: "2026-11-09T07:00:00Z",
-    body: `Automated Observatory publication from x.\n\nRun 4242, attempt 1, base main, measured ${D}.\n`, ...(over.pr || {}) };
-  const run = over.run === null ? null : { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main",
+  const pr = { number: 7, headRef: `observatory/${D}-4242-1`, headSha: HS, headRepo: REPO, baseRepo: REPO, baseRef: "main",
+    authorLogin: "spamcrackers-observatory[bot]", authorType: "Bot", authorId: BOT_USER_ID, createdAt: "2026-11-09T07:00:00Z",
+    body: `Automated Observatory publication from x.\n\nRun 4242, attempt 1, base main, measured ${D}.\n\nProvenance artifact 99.\n`, ...(over.pr || {}) };
+  const run = over.run === null ? null : { id: 4242, head_sha: WSHA, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main",
     run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z", display_title: "observatory publish -> main", ...(over.run || {}) };
+  const provenance = over.prov === null ? undefined : genuineProv(pr, over.prov || {});
   return evaluate(pr, files, { base: (p) => base[p] ?? null, head: (p) => head[p] ?? null }, run,
-    { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", ...(over.opts || {}), ...(over.enumeration ? { enumeration: over.enumeration } : {}) });
+    { botLogin: "spamcrackers-observatory[bot]", defaultBranch: "main", repo: REPO, now: NOW, provenance, ...(over.opts || {}), ...(over.enumeration ? { enumeration: over.enumeration } : {}) });
 }
 const plus = (...extra) => [
   { filename: "observatory/latest.json", status: "modified" },
@@ -72,7 +109,7 @@ test("policy: genuine automated measurement PR passes", () => {
 
 test("policy: a dispatched canary publication into observatory-canary passes", () => {
   const r = scenario({ run: { event: "workflow_dispatch", display_title: "observatory publish -> observatory-canary" },
-    pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.` } });
+    pr: { baseRef: "observatory-canary", body: `Run 4242, attempt 1, base observatory-canary, measured ${D}.\n\nProvenance artifact 99.` } });
   assert.deepEqual(r.violations, []); assert.equal(r.ok, true);
 });
 
@@ -238,16 +275,20 @@ test("migration: the legacy publisher is the original step, byte for byte, and r
 
 test("migration: every App/PR-mode step runs only in PR mode; checkout falls back to GITHUB_TOKEN", () => {
   const y = wf("observe.yml");
-  for (const n of ["Require the publication App credentials", "Mint a short-lived App installation token for this repository only", "Publish through a verified pull request"])
+  for (const n of ["Require the publication App credentials", "Mint a short-lived App installation token for this repository only", "Prepare the publication branch and its provenance record"])
     assert.equal(stepBlock(y, n)[0], "        if: env.PR_MODE == 'true'", n);
+  for (const n of ["Upload the run-scoped provenance artifact", "Open, gate and merge the publication PR"])
+    assert.equal(stepBlock(y, n)[0], "        if: env.PR_MODE == 'true' && steps.prepare.outputs.ready == 'true'", n);
   assert.match(y, /token: \$\{\{ steps\.app\.outputs\.token \|\| github\.token \}\}/);
 });
 
 test("migration: the PR-mode publisher never pushes to the base branch and uses only the App token", () => {
-  const b = stepBlock(wf("observe.yml"), "Publish through a verified pull request").join("\n");
-  assert.doesNotMatch(b, /git push|git commit/);
-  assert.match(b, /run: node scripts\/publish-measurement\.js/);
-  assert.match(b, /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \}\}/);
+  for (const n of ["Prepare the publication branch and its provenance record", "Open, gate and merge the publication PR"]) {
+    const b = stepBlock(wf("observe.yml"), n).join("\n");
+    assert.doesNotMatch(b, /git push|git commit/);
+    assert.match(b, /run: node scripts\/publish-measurement\.js/);
+    assert.match(b, /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \}\}/);
+  }
   const y = wf("observe.yml");
   assert.match(y, /options: \[main, observatory-canary\]/);
   assert.match(y, /repositories: \$\{\{ github\.event\.repository\.name \}\}/, "App token must be scoped to this repository");
@@ -268,7 +309,7 @@ test("trust: required check names stay stable (ruleset matches by name)", () => 
 const LATEST = Buffer.from(JSON.stringify({ measuredDate: D, generated: "2026-11-09T12:00:00.000Z" }, null, 2) + "\n");
 function fakeWorld(o = {}) {
   const w = {
-    calls: [], gitCalls: [], heads: ["h1"], merged: null, t: 0, closed: false, comments: [], checkReads: {}, compares: [],
+    calls: [], gitCalls: [], heads: ["h1"], merged: null, t: 0, closed: false, comments: [], checkReads: {}, compares: [], files: {}, outputs: {},
     checks: o.checks || (() => ({ verify: [["completed", "success"], ["completed", "success"]], policy: "success" })),
     mergeable: o.mergeable || (() => "clean"),
     mergeImpl: o.merge || ((sha) => ({ merged: true, sha: "m1", _sha: sha })),
@@ -299,7 +340,11 @@ function fakeWorld(o = {}) {
       const c = ((o.contents || {})[decodeURIComponent(m[2])] || {})[m[1]];
       if (c == null) throw new Error("HTTP 404"); return c;
     }
-    if (method === "GET" && /\/git\/matching-refs\/heads\//.test(p)) return JSON.stringify(o.refs || []);
+    if (method === "GET" && /\/git\/matching-refs\/heads\//.test(p)) {
+      const pushed = w.pushed ? [{ ref: `refs/heads/${w.pushed}`, object: { sha: o.remoteSha || "h1" } }] : [];
+      if (o.remoteRefs && w.pushed) return JSON.stringify(o.remoteRefs);
+      return JSON.stringify([...(o.refs || []), ...pushed]);
+    }
     if (method === "GET" && (m = p.match(/\/git\/ref\/heads\/(.+)$/))) {
       w.tipReads = (w.tipReads || 0) + 1;
       const t = typeof o.tip === "function" ? o.tip(w.tipReads) : o.tip;
@@ -354,17 +399,22 @@ function fakeWorld(o = {}) {
       if (args[0] === "status") return o.noChange ? "" : " M observatory/latest.json\n";
       if (args[0] === "rev-parse") return "h1\n";
       if (args[0] === "push" && o.pushFails) throw new Error("! [rejected] HEAD -> x (fetch first)\nerror: failed to push some refs");
+      if (args[0] === "push") w.pushed = args[2].replace("HEAD:refs/heads/", "");
       return "";
     },
     fetchBytes: async () => w.live(liveN++),
     sleep: async (ms) => { w.t += ms; },
     log: () => {},
-    readFile: (p) => p === "CNAME" ? "spamcrackers.com\n" : LATEST.toString(),
+    readFile: (p) => { if (p in w.files) return w.files[p]; if (p.startsWith("/prov/")) throw new Error("ENOENT"); return p === "CNAME" ? "spamcrackers.com\n" : LATEST.toString(); },
+    writeFile: (p, d) => { if (o.writeFails) throw new Error("EACCES"); w.files[p] = d; },
+    setOutput: (k, v) => { w.outputs[k] = v; },
     now: () => w.t,
   };
   return w;
 }
-const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "1", BOT_NAME: "spamcrackers-observatory[bot]", DEFAULT_BRANCH: "main", RUN_URL: "https://example.invalid/run" };
+const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "1", BOT_NAME: "spamcrackers-observatory[bot]", DEFAULT_BRANCH: "main", RUN_URL: "https://example.invalid/run",
+  GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/observe.yml@refs/heads/main`, GITHUB_WORKFLOW_SHA: WSHA, PROVENANCE_DIR: "/prov",
+  ARTIFACT_ID: "99", ARTIFACT_DIGEST: "ef".repeat(32) };
 const LIM = { interval: 1000, checksTimeout: 60000, readyTimeout: 20000, pagesTimeout: 30000, liveTimeout: 30000 };
 
 test("publish: happy path -> PR, both checks, merge pinned to the verified head, deployed bytes match", async () => {
@@ -400,7 +450,7 @@ const preMergeFailures = [
   ["policy status never appears", { checks: () => ({ verify: [["completed", "success"]], policy: null }) }, /timed out/],
   ["no verify run ever appears", { checks: () => ({ verify: [], policy: "success" }) }, /timed out/],
   ["PR conflicts with base", { mergeable: () => "dirty" }, /conflicts/],
-  ["base keeps moving", { mergeable: () => "behind" }, /gave up after 3 updates/],
+  ["base moved (behind)", { mergeable: () => "behind" }, /main moved after the provenance was recorded for h1; not updating the branch/],
   ["merge refused by the ruleset", { merge: () => new Error("HTTP 405: Required status check is expected") }, /405/],
   ["merge returns merged:false", { merge: () => ({ merged: false, message: "Base branch was modified" }) }, /merge refused/],
 ];
@@ -420,24 +470,10 @@ test("publish: aborted PR is closed even if the explanatory comment cannot be po
   assert.equal(w.closed, true); assert.equal(w.merged, null);
 });
 
-test("publish: behind -> update branch -> re-verify the NEW head -> merge pinned to the new head", async () => {
-  const w = fakeWorld({
-    mergeable: (h) => h === "h1" ? "behind" : "clean",
-    checks: (sha) => ({ verify: [["completed", "success"]], policy: "success", _sha: sha }),
-  });
-  const r = await publish(ENV, w.deps, LIM);
-  assert.equal(r.published, true); assert.equal(r.head, "h2");
-  assert.equal(w.merged.sha, "h2");
-  assert.ok(w.calls.includes("GET commits/h2/check-runs?per_page=100") && w.calls.includes("GET commits/h2/statuses?per_page=100"));
-  assert.ok(w.calls.indexOf("GET commits/h2/statuses?per_page=100") < w.calls.indexOf("PUT pulls/7/merge"));
-});
-
-test("publish: updated head that fails policy is never merged", async () => {
-  const w = fakeWorld({
-    mergeable: (h) => h === "h1" ? "behind" : "clean",
-    checks: (sha) => ({ verify: [["completed", "success"]], policy: sha === "h1" ? "success" : "failure" }),
-  });
-  await assert.rejects(publish(ENV, w.deps, LIM), /NOT published: publication-policy is failure on h2/);
+test("publish: behind -> NEVER updates the branch (the new head would have no provenance); closed verified unmerged", async () => {
+  const w = fakeWorld({ mergeable: (h) => h === "h1" ? "behind" : "clean" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /NOT published: main moved after the provenance was recorded for h1/);
+  assert.ok(!w.calls.some((c) => /update-branch/.test(c)), "no update-branch call");
   assert.equal(w.merged, null); assert.equal(w.closed, true);
 });
 
@@ -504,6 +540,9 @@ const out = (o) => process.stdout.write(typeof o === "string" ? o : JSON.stringi
 let m;
 if (args.includes("-X")) { process.exit(0); }                       // the status POST
 if (/\\/pulls\\/7$/.test(p)) out(fx.pull);
+else if (/\\/pulls\\?state=all&head=/.test(p)) out(fx.prs);
+else if (/\\/actions\\/runs\\/4242\\/artifacts\\?/.test(p)) out(fx.artifacts);
+else if (/\\/actions\\/artifacts\\/99\\/zip$/.test(p)) process.stdout.write(Buffer.from(fx.zip, "base64"));
 else if (/\\/compare\\//.test(p)) out({ merge_base_commit: { sha: "mb" }, files: fx.files });
 else if ((m = p.match(/\\/contents\\/(.+)\\?ref=(.+)$/))) { const c = (fx.contents[m[2]] || {})[m[1]]; if (c == null) process.exit(1); out(c); }
 else if (/\\/actions\\/runs\\//.test(p)) out(fx.run);
@@ -517,18 +556,28 @@ else { process.stderr.write("forbidden call " + p); process.exit(2); }
   fs.rmSync(dir, { recursive: true });
   return { status: r.status, out: r.stdout + r.stderr, calls };
 }
-const genuineFixture = (files, extraHead = {}) => ({
-  pull: { head: { sha: "hs", ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } }, base: { sha: "bs", ref: "main", repo: { full_name: REPO, default_branch: "main" } },
-    user: { login: "spamcrackers-observatory[bot]", type: "Bot" }, changed_files: files.length, created_at: "2026-11-09T07:00:00Z",
-    body: `Run 4242, attempt 1, base main, measured ${D}.` },
-  files,
-  contents: {
-    mb: { "observatory/latest.json": JSON.stringify({ measuredDate: BASE_D }), "catalog.json": JSON.stringify(baseCatalog) },
-    hs: { "observatory/latest.json": JSON.stringify({ measuredDate: D }), [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: D }),
-      [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: D }), "catalog.json": headCatalog(), ...extraHead },
-  },
-  run: { path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress", head_branch: "main", run_attempt: 1, run_started_at: "2026-11-09T06:17:00Z", display_title: "observatory publish -> main" },
-});
+const genuineFixture = (files, extraHead = {}, provOver = {}) => {
+  // the CLI uses the real clock: timestamps are relative to now
+  const t = (min) => new Date(Date.now() + min * 60000).toISOString();
+  const pull = { number: 7, head: { sha: HS, ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } }, base: { sha: "bs", ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    user: { login: "spamcrackers-observatory[bot]", type: "Bot", id: BOT_USER_ID }, changed_files: files.length, created_at: t(-5),
+    body: `Run 4242, attempt 1, base main, measured ${D}.\n\nProvenance artifact 99.` };
+  const prov = genuineProv({ number: 7, headRef: pull.head.ref, headSha: HS, baseRef: "main" },
+    { ...provOver, art: { created_at: t(-6), expires_at: t(24 * 60 - 6), ...(provOver.art || {}) } });
+  return {
+    pull, files,
+    contents: {
+      mb: { "observatory/latest.json": JSON.stringify({ measuredDate: BASE_D }), "catalog.json": JSON.stringify(baseCatalog) },
+      [HS]: { "observatory/latest.json": JSON.stringify({ measuredDate: D }), [`observatory/history/${D}.json`]: JSON.stringify({ measuredDate: D }),
+        [`observatory/evidence/${D}.json`]: JSON.stringify({ measuredDate: D }), "catalog.json": headCatalog(), ...extraHead },
+    },
+    run: { id: 4242, head_sha: WSHA, repository: { id: REPO_ID, full_name: REPO }, path: ".github/workflows/observe.yml", event: "schedule", status: "in_progress",
+      head_branch: "main", run_attempt: 1, run_started_at: t(-30), display_title: "observatory publish -> main" },
+    prs: prov.prsForHead.list,
+    artifacts: { total_count: prov.artifacts.list.length, artifacts: prov.artifacts.list },
+    zip: prov.archive.toString("base64"),
+  };
+};
 const statusPost = (calls) => calls.find((c) => c.includes("-X"));
 const field = (call, k) => (call.find((x) => x.startsWith(k + "=")) || "").slice(k.length + 1);
 
@@ -536,7 +585,7 @@ test("policy CLI: genuine publication -> posts success on the exact head SHA", (
   const r = runPolicyCli(genuineFixture(plus({ filename: "catalog.json", status: "modified" })));
   assert.equal(r.status, 0, r.out);
   const post = statusPost(r.calls);
-  assert.ok(post.includes(`repos/${REPO}/statuses/hs`));
+  assert.ok(post.includes(`repos/${REPO}/statuses/${HS}`));
   assert.equal(field(post, "state"), "success"); assert.equal(field(post, "context"), "publication-policy");
 });
 
@@ -546,7 +595,7 @@ test("policy CLI: App PR replacing the policy with an always-pass version is sti
     { "scripts/publication-policy.js": evil }));
   assert.equal(r.status, 1, r.out);
   const post = statusPost(r.calls);
-  assert.ok(post.includes(`repos/${REPO}/statuses/hs`));
+  assert.ok(post.includes(`repos/${REPO}/statuses/${HS}`));
   assert.equal(field(post, "state"), "failure");
   assert.match(field(post, "description"), /scripts\/publication-policy\.js .* not an approved measurement artifact/);
   // the PR-head version of any script is never even fetched, let alone executed
@@ -564,9 +613,9 @@ test("policy CLI: only read endpoints plus one status POST are used", () => {
   const r = runPolicyCli(genuineFixture(plus()));
   const writes = r.calls.filter((c) => c.includes("-X"));
   assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0].slice(0, 4), ["api", "-X", "POST", `repos/${REPO}/statuses/hs`]);
+  assert.deepEqual(writes[0].slice(0, 4), ["api", "-X", "POST", `repos/${REPO}/statuses/${HS}`]);
   for (const c of r.calls.filter((c) => !c.includes("-X")))
-    assert.match(c.find((a) => a.startsWith("repos/")), /\/(pulls\/7|compare\/bs\.\.\.hs\?|contents\/observatory\/|contents\/catalog\.json|actions\/runs\/4242)/);
+    assert.match(c.find((a) => a.startsWith("repos/")), new RegExp(`/(pulls/7$|pulls\\?state=all&head=Sohadot%3Aobservatory%2F${D}-4242-1&per_page=100$|compare/bs\\.\\.\\.${HS}\\?|contents/observatory/|contents/catalog\\.json|actions/runs/4242$|actions/runs/4242/artifacts\\?per_page=100&page=1$|actions/artifacts/99/zip$)`));
 });
 
 
@@ -617,12 +666,11 @@ for (const [label, state, re] of [
   });
 }
 
-test("ready: mergeable_state says clean but compare shows the base moved -> update, re-verify, merge NEW head", async () => {
+test("ready: mergeable_state says clean but compare shows the base moved -> not updated, not merged, closed", async () => {
   const w = fakeWorld({ compare: (sha) => ({ behind_by: sha === "h1" ? 1 : 0 }) });
-  const r = await publish(ENV, w.deps, LIM);
-  assert.equal(r.head, "h2"); assert.equal(w.merged.sha, "h2");
-  assert.ok(w.calls.includes("PUT pulls/7/update-branch"));
-  assert.ok(w.calls.lastIndexOf("GET commits/h2/statuses?per_page=100") < w.calls.indexOf("PUT pulls/7/merge"));
+  await assert.rejects(publish(ENV, w.deps, LIM), /moved after the provenance was recorded/);
+  assert.ok(!w.calls.includes("PUT pulls/7/update-branch"));
+  assert.equal(w.merged, null); assert.equal(w.closed, true);
 });
 
 test("ready: the merge is only attempted after a compare proves behind_by == 0 for the exact head", async () => {
@@ -734,7 +782,7 @@ const pull = (n, ref, over = {}) => ({ number: n, state: "closed", merged_at: nu
 const mergedPull = (n, ref) => pull(n, ref, { merged_at: "2026-12-18T19:29:32Z", merge_commit_sha: "bfd1176" });
 // GitHub's authoritative view of a genuinely published earlier attempt
 const detail = (ref, over = {}) => ({ merged: true, merge_commit_sha: "bfd1176", base: { ref: "main", repo: { full_name: REPO } },
-  head: { ref, repo: { full_name: REPO } }, user: { login: BOT, type: "Bot" }, ...over });
+  head: { ref, repo: { full_name: REPO } }, user: { login: BOT, type: "Bot", id: BOT_USER_ID }, ...over });
 const record = (d = D) => ({ [`observatory/history/${d}.json`]: JSON.stringify({ measuredDate: d }), [`observatory/evidence/${d}.json`]: JSON.stringify({ measuredDate: d }) });
 const added = (d = D) => [{ filename: `observatory/history/${d}.json`, status: "added" }, { filename: `observatory/evidence/${d}.json`, status: "added" }, { filename: "observatory/latest.json", status: "modified" }];
 const published = (ref, over = {}) => ({ priorPulls: [mergedPull(59, ref)], pullDetail: { 59: detail(ref, over.detail) },
@@ -775,7 +823,9 @@ test("retry: verification pins ONE base tip; every base-side read uses that SHA,
 });
 
 const conflicting = [
-  ["authored by another account", { detail: { user: { login: "someone", type: "User" } } }, /authored by someone, not spamcrackers-observatory\[bot\]/],
+  ["authored by another account", { detail: { user: { login: "someone", type: "User" } } }, /authored by someone \(id undefined\), not spamcrackers-observatory\[bot\]/],
+  ["authored by the right login but another user id (renamed/recycled login)", { detail: { user: { login: BOT, type: "Bot", id: 12345 } } }, /authored by spamcrackers-observatory\[bot\] \(id 12345\), not .*\(id 370810148\)/],
+  ["merge ancestry answered with no affirmative status", { compare: () => ({ status: undefined }) }, /does not contain merge commit bfd1176 \(compare: undefined\)/],
   ["authored by a different App", { detail: { user: { login: "other-app[bot]", type: "Bot" } } }, /authored by other-app\[bot\]/],
   ["merged into another branch", { detail: { base: { ref: "observatory-canary", repo: { full_name: REPO } } } }, /merged into observatory-canary, not main/],
   ["from a fork", { detail: { head: { ref: `observatory/${D}-4242-1`, repo: { full_name: "evil/SpamCrackers" } } } }, /head repository is not/],
@@ -874,11 +924,11 @@ test("retry: reconciliation is read-only and complete before the branch is creat
   const firstWrite = w.calls.findIndex((c) => /^(POST|PUT|PATCH) /.test(c));
   assert.ok(w.calls.findIndex((c) => /pulls\?state=all.*page=1$/.test(c)) < firstWrite);
   assert.ok(w.calls.findIndex((c) => /git\/matching-refs/.test(c)) < firstWrite);
-  assert.equal(w.inventoryReads, 2, "scanned before pushing and again before opening the PR");
+  assert.equal(w.inventoryReads, 3, "scanned before pushing, after pushing and again right before opening the PR");
 });
 
-const exactPr = (over = {}) => ({ number: 7, state: "open", merged_at: null, head: { ref: `observatory/${D}-4242-1`, repo: { full_name: REPO } },
-  base: { ref: "main", repo: { full_name: REPO } }, ...over });
+const exactPr = (over = {}) => ({ number: 7, state: "open", merged_at: null, head: { ref: `observatory/${D}-4242-1`, sha: "h1", repo: { full_name: REPO } },
+  base: { ref: "main", repo: { full_name: REPO } }, user: { login: BOT, type: "Bot", id: BOT_USER_ID }, ...over });
 test("ambiguous create: the PR POST errors but the exact PR exists -> closed, closure re-read and verified, never merged", async () => {
   const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [exactPr()] });
   await assert.rejects(publish(ENV, w.deps, LIM), (e) => /opening the PR reported an error \(HTTP 502\) but PR\(s\) exist .*#7 verified closed unmerged\. Needs human review/.test(e.message) && !/UNKNOWN/.test(e.message));
@@ -899,7 +949,8 @@ test("ambiguous create: re-read after the close fails -> UNKNOWN, never 'closed'
 
 test("ambiguous create: re-read shows the PR merged -> reported as MERGED, never 'closed'", async () => {
   const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [exactPr()], rereadAfterClose: { state: "closed", merged: true } });
-  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /#7 IS MERGED.*Outcome UNKNOWN/.test(e.message) && !/verified closed/.test(e.message));
+  await assert.rejects(publish(ENV, w.deps, LIM), (e) => /#7 IS MERGED\. A PR IS MERGED \(verified\); deployment NOT confirmed/.test(e.message)
+    && !/verified closed|UNKNOWN|^NOT published/.test(e.message));
 });
 
 for (const [label, lookup] of [
@@ -975,4 +1026,268 @@ test("run-name: observe.yml renders exactly the destination title the policy acc
   assert.deepEqual(opts, ["main", "observatory-canary"]);
   for (const b of [...opts, ""]) assert.ok(TITLE_RE.test(`observatory publish -> ${b || "main"}`), b);
   assert.match(y, /base:\n\s+description: .*\n\s+required: true\n\s+default: main\n\s+type: choice/);
+});
+
+// =========================================================================
+// exact-attempt provenance (GM-20261219-SC-44-DESIGN-014, option A)
+// =========================================================================
+const { readSingleEntryZip, buildRecord, artifactName } = require("../provenance");
+const P7 = { number: 7, headRef: `observatory/${D}-4242-1`, headSha: HS, baseRef: "main" };
+const rejectsProv = (over, re) => {
+  const r = scenario(over);
+  assert.equal(r.ok, false, "must fail closed");
+  assert.ok(r.violations.some((x) => re.test(x)), JSON.stringify(r.violations));
+};
+
+test("provenance: genuine evidence passes (stored and deflated archives)", () => {
+  for (const method of [0, 8]) { const r = scenario({ prov: { method } }); assert.deepEqual(r.violations, []); }
+});
+
+test("provenance: the publisher's canonical record is exactly what the policy expects", () => {
+  const rec = buildRecord({ repo: REPO, run: "4242", attempt: "1", workflowRef: `${REPO}/.github/workflows/observe.yml@refs/heads/main`, workflowSha: WSHA,
+    branch: P7.headRef, base: "main", headSha: HS, date: D });
+  assert.equal(rec, provRecord(P7));
+  assert.deepEqual(scenario({ prov: { record: rec } }).violations, []);
+  assert.equal(artifactName("4242", "1", HS), `observatory-provenance-4242-1-${HS}`);
+});
+
+const provRejections = [
+  ["evidence not gathered", { prov: null }, /provenance evidence for run 4242 attempt 1 was not gathered/],
+  ["author with the right login but another user id", { pr: { authorId: 999 } }, /bot user id 370810148, not 999/],
+  ["author id missing", { pr: { authorId: undefined } }, /bot user id 370810148/],
+  ["malformed head SHA", { pr: { headSha: "h1" } }, /PR head SHA is missing or malformed/],
+  ["run record for another run id", { run: { id: 4243 } }, /run record does not match run 4242/],
+  ["run without an exact workflow SHA", { run: { head_sha: "main" } }, /no exact workflow commit SHA/],
+  ["run from another repository", { run: { repository: { id: REPO_ID, full_name: "evil/SpamCrackers" } } }, /does not belong to Sohadot\/SpamCrackers/],
+  // PR identity / replay
+  ["PR list incomplete", { prov: { prsForHead: { complete: false, list: null } } }, /PR list for .* is incomplete/],
+  ["duplicate PR from the same head (replay)", { prov: { prs: [P7, { ...P7, number: 8 }].map((x) => ({ number: x.number, head: { ref: x.headRef, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } })) } }, /2 PRs exist for .*exactly one is allowed/],
+  ["the head's only PR is another number", { prov: { prs: [{ number: 8, head: { ref: P7.headRef, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } }] } }, /is #8, not #7/],
+  ["the head's PR targets another base", { prov: { prs: [{ number: 7, head: { ref: P7.headRef, repo: { full_name: REPO } }, base: { ref: "observatory-canary", repo: { full_name: REPO } }, user: { type: "Bot", id: BOT_USER_ID } }] } }, /does not match this head\/base exactly/],
+  ["the head's PR by another user id", { prov: { prs: [{ number: 7, head: { ref: P7.headRef, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } }, user: { type: "Bot", id: 1 } }] } }, /not authored by bot user 370810148/],
+  // inventory and selection
+  ["artifact inventory incomplete", { prov: { artifacts: { complete: false, list: null } } }, /artifact inventory of run 4242 is incomplete/],
+  ["no artifact", { prov: { artifacts: { complete: true, list: [] } } }, /no provenance artifact for run 4242 attempt 1/],
+  ["only another attempt's artifact", { prov: { art: { name: `observatory-provenance-4242-2-${HS}` } } }, /no provenance artifact for run 4242 attempt 1/],
+  ["artifact naming another head", { prov: { art: { name: `observatory-provenance-4242-1-${"ee".repeat(20)}` } } }, /does not name head/],
+  ["duplicate artifacts for the attempt", { prov: { extraArtifacts: [{ id: 100, name: `observatory-provenance-4242-1-${"ee".repeat(20)}` }] } }, /2 provenance artifacts for run 4242 attempt 1/],
+  // metadata
+  ["artifact id missing", { prov: { art: { id: null } } }, /artifact id is missing/],
+  ["artifact expired", { prov: { art: { expired: true } } }, /expired or its expiry is unknown/],
+  ["artifact expiry unknown", { prov: { art: { expired: undefined } } }, /expired or its expiry is unknown/],
+  ["artifact of another run", { prov: { art: { workflow_run: { id: 1, head_sha: WSHA, repository_id: REPO_ID } } } }, /does not belong to run 4242/],
+  ["artifact made at another workflow commit", { prov: { art: { workflow_run: { id: 4242, head_sha: "ee".repeat(20), repository_id: REPO_ID } } } }, /not made at the run's workflow commit/],
+  ["artifact of another repository", { prov: { art: { workflow_run: { id: 4242, head_sha: WSHA, repository_id: 2 } } } }, /belongs to another repository/],
+  ["artifact oversized", { prov: { art: { size_in_bytes: 5000 } } }, /size 5000 outside/],
+  ["artifact predates the attempt (stale)", { prov: { art: { created_at: "2026-11-09T06:00:00Z" } } }, /predates attempt 1/],
+  ["artifact made after the PR opened", { prov: { art: { created_at: "2026-11-09T07:01:00Z" } } }, /made after the PR was opened/],
+  ["retention longer than one day", { prov: { art: { expires_at: "2026-11-19T06:59:00Z" } } }, /retention exceeds one day/],
+  ["artifact past its expiry", { opts: { now: Date.parse("2026-11-10T07:00:00Z") } }, /has expired/],
+  ["timestamps missing", { prov: { art: { created_at: null } } }, /timestamps are missing/],
+  ["digest missing", { prov: { art: { digest: undefined } } }, /no sha256 digest/],
+  ["digest mismatch", { prov: { art: { digest: "sha256:" + "0".repeat(64) } } }, /does not match the artifact digest/],
+  ["PR body does not cite the artifact", { pr: { body: `Run 4242, attempt 1, base main, measured ${D}.` } }, /does not cite provenance artifact 99/],
+  ["download failed", { prov: { archive: null } }, /could not be downloaded/],
+  ["downloaded size differs from the API", { prov: { art: { size_in_bytes: 23 } } }, /API says 23/],
+];
+for (const [label, over, re] of provRejections) test(`provenance rejects: ${label}`, () => rejectsProv(over, re));
+
+const rec = (o) => provRecord(P7, o);
+const recordRejections = [
+  ["another run", { run: "4243" }, /provenance run is "4243"/],
+  ["another attempt", { attempt: "2" }, /provenance attempt is "2"/],
+  ["another repository", { repo: "evil/SpamCrackers" }, /provenance repo/],
+  ["workflow from another branch", { workflowRef: `${REPO}/.github/workflows/observe.yml@refs/heads/feature` }, /provenance workflowRef/],
+  ["another workflow file", { workflowRef: `${REPO}/.github/workflows/evil.yml@refs/heads/main` }, /provenance workflowRef/],
+  ["another workflow commit", { workflowSha: "ee".repeat(20) }, /provenance workflowSha/],
+  ["another branch", { branch: `observatory/${D}-4242-2` }, /provenance branch/],
+  ["another destination", { base: "observatory-canary" }, /provenance base/],
+  ["another head SHA", { headSha: "ee".repeat(20) }, /provenance headSha/],
+  ["another date", { date: "2026-11-02" }, /provenance date/],
+  ["another schema", { schema: 2 }, /provenance schema/],
+  ["a number where a string is required", { run: 4242 }, /provenance run is 4242/],
+  ["an extra field", { extra: "x" }, /fields are .*extra/],
+];
+for (const [label, o, re] of recordRejections) test(`provenance record rejects: ${label}`, () => rejectsProv({ prov: { record: rec(o) } }, re));
+test("provenance record rejects: a missing field", () => {
+  const o = JSON.parse(rec()); delete o.date;
+  rejectsProv({ prov: { record: JSON.stringify(o) } }, /fields are/);
+});
+test("provenance record rejects: not JSON, and a JSON array", () => {
+  rejectsProv({ prov: { record: "not json" } }, /not a JSON object/);
+  rejectsProv({ prov: { record: "[]" } }, /not a JSON object/);
+});
+
+const good = () => Buffer.from(rec());
+const zipRejections = [
+  ["two entries", () => zipOf([{ name: "provenance.json", data: good() }, { name: "x.json", data: "{}" }]), /holds 2 entries/],
+  ["path traversal name", () => zipOf([{ name: "../provenance.json", data: good() }]), /entry is "\.\.\/provenance\.json"/],
+  ["nested name", () => zipOf([{ name: "a/provenance.json", data: good() }]), /entry is "a\/provenance\.json"/],
+  ["encrypted entry", () => zipOf([{ name: "provenance.json", data: good(), flags: 1 }]), /encrypted entry/],
+  ["unsupported compression", () => { const z = zipOf([{ name: "provenance.json", data: good() }]); const cd = z.lastIndexOf(Buffer.from([0x50, 0x4b, 1, 2])); z.writeUInt16LE(12, cd + 10); z.writeUInt16LE(12, 8); return z; }, /unsupported compression method 12/],
+  ["CRC mismatch", () => zipOf([{ name: "provenance.json", data: good(), crc: 1 }]), /CRC mismatch/],
+  ["size header lies", () => zipOf([{ name: "provenance.json", data: good(), usize: 10 }]), /header says 10/],
+  ["oversized entry", () => zipOf([{ name: "provenance.json", data: "x".repeat(3000), method: 8 }]), /exceeds 2048 bytes/],
+  ["zip bomb style deflate", () => zipOf([{ name: "provenance.json", data: "a".repeat(100000), method: 8, usize: 100 }]), /does not decompress|header says/],
+  ["truncated archive", () => zipOf([{ name: "provenance.json", data: good() }]).subarray(0, 60), /no end-of-central-directory|size/],
+  ["trailing garbage", () => Buffer.concat([zipOf([{ name: "provenance.json", data: good() }]), Buffer.from("junk")]), /trailing or truncated archive comment|no end-of-central/],
+  ["not a zip", () => Buffer.from("x".repeat(100)), /no end-of-central-directory/],
+];
+for (const [label, mk, re] of zipRejections) {
+  test(`provenance archive rejects: ${label}`, () => {
+    const z = mk();
+    const r = readSingleEntryZip(z);
+    assert.equal(r.ok, false); assert.match(r.error, re);
+    rejectsProv({ prov: { zip: z } }, /provenance archive rejected|artifact size|could not be downloaded/);
+  });
+}
+test("provenance archive: reading is in memory only (no filesystem access)", () => {
+  const orig = { w: fs.writeFileSync, o: fs.openSync, m: fs.mkdirSync };
+  fs.writeFileSync = fs.openSync = fs.mkdirSync = () => { throw new Error("filesystem touched"); };
+  try { assert.equal(readSingleEntryZip(zipOf([{ name: "provenance.json", data: good(), method: 8 }])).ok, true); }
+  finally { fs.writeFileSync = orig.w; fs.openSync = orig.o; fs.mkdirSync = orig.m; }
+});
+
+test("provenance: a PR reopened after its run finished fails even with genuine evidence (event ordering)", () => {
+  rejectsProv({ run: { status: "completed" } }, /run 4242 has already completed/);
+});
+
+// ---- publisher stages ----
+test("prepare stage: pushes, writes the canonical record, sets outputs, opens NO PR", async () => {
+  const w = fakeWorld();
+  const r = await publish({ ...ENV, PUBLISH_STAGE: "prepare", ARTIFACT_ID: "", ARTIFACT_DIGEST: "" }, w.deps, LIM);
+  assert.deepEqual(r, { published: false, prepared: true, branch: `observatory/${D}-4242-1`, head: "h1", artifactName: "observatory-provenance-4242-1-h1" });
+  assert.equal(w.files["/prov/provenance.json"], buildRecord({ repo: REPO, run: "4242", attempt: "1", workflowRef: ENV.GITHUB_WORKFLOW_REF, workflowSha: WSHA,
+    branch: `observatory/${D}-4242-1`, base: "main", headSha: "h1", date: D }));
+  assert.deepEqual(w.outputs, { ready: "true", "artifact-name": "observatory-provenance-4242-1-h1", head: "h1", "provenance-file": "/prov/provenance.json" });
+  assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)), "no PR before the upload");
+  assert.equal(w.pushed, `observatory/${D}-4242-1`);
+});
+
+test("prepare then open (separate invocations, as in the workflow): PR cites the uploaded artifact", async () => {
+  const w = fakeWorld();
+  await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  const pushes = w.gitCalls.filter((c) => c.startsWith("push")).length;
+  const r = await publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1" }, w.deps, LIM);
+  assert.equal(r.published, true);
+  assert.match(w.pr.body, /Run 4242, attempt 1, base main, measured 2026-11-09\.\n\nProvenance artifact 99\./);
+  assert.equal(w.gitCalls.filter((c) => c.startsWith("push")).length, pushes, "open never pushes");
+  assert.ok(!w.gitCalls.some((c) => /^(commit|checkout)/.test(c) && w.gitCalls.indexOf(c) >= pushes + 3), "open never commits");
+});
+
+test("no change: prepare reports ready=false so upload and open are skipped", async () => {
+  const w = fakeWorld({ noChange: true });
+  const r = await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+  assert.equal(r.reason, "no-change"); assert.equal(w.outputs.ready, "false");
+});
+
+const prepareRefusals = [
+  ["a workflow ref on another branch", { GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/observe.yml@refs/heads/feature` }, /not running .*@refs\/heads\/main at an exact commit/],
+  ["another workflow file", { GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/other.yml@refs/heads/main` }, /not running/],
+  ["a malformed workflow SHA", { GITHUB_WORKFLOW_SHA: "main" }, /not running/],
+  ["no provenance directory", { PROVENANCE_DIR: "" }, /PROVENANCE_DIR is not set/],
+  ["an unknown stage", { PUBLISH_STAGE: "merge" }, /unknown PUBLISH_STAGE/],
+];
+for (const [label, e, re] of prepareRefusals) {
+  test(`prepare refuses ${label}: nothing written`, async () => {
+    const w = fakeWorld();
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: e.PUBLISH_STAGE || "prepare", ...e }, w.deps, LIM), re);
+    noWrites(w); assert.deepEqual(w.files, {});
+  });
+}
+
+const openRefusals = [
+  ["no artifact id (upload not confirmed)", { ARTIFACT_ID: "" }, /provenance artifact upload not confirmed .*no PR opened/],
+  ["a malformed artifact id", { ARTIFACT_ID: "99; rm" }, /upload not confirmed/],
+  ["no artifact digest", { ARTIFACT_DIGEST: "" }, /upload not confirmed/],
+  ["a prepared head that is not checked out", { PREPARED_HEAD: "h9" }, /prepared head "h9" is not the checked-out h1/],
+];
+for (const [label, e, re] of openRefusals) {
+  test(`open refuses ${label}: no PR`, async () => {
+    const w = fakeWorld();
+    await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1", ...e }, w.deps, LIM), re);
+    assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+  });
+}
+test("open refuses a missing or altered provenance record: no PR", async () => {
+  for (const mut of [(f) => { delete f["/prov/provenance.json"]; }, (f) => { f["/prov/provenance.json"] = f["/prov/provenance.json"].replace("4242", "4243"); }]) {
+    const w = fakeWorld();
+    await publish({ ...ENV, PUBLISH_STAGE: "prepare" }, w.deps, LIM);
+    mut(w.files);
+    await assert.rejects(publish({ ...ENV, PUBLISH_STAGE: "open", PREPARED_HEAD: "h1" }, w.deps, LIM), /provenance record .* missing or differs/);
+    assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+  }
+});
+test("open refuses when the pushed branch no longer points at the recorded head: no PR", async () => {
+  for (const o of [{ remoteSha: "other" }, { remoteRefs: [] }, { remoteRefs: { message: "x" } }]) {
+    const w = fakeWorld(o);
+    await assert.rejects(publish(ENV, w.deps, LIM), /is not exactly at the recorded head h1; no PR opened/);
+    assert.ok(!w.calls.some((c) => /^POST pulls$/.test(c)));
+  }
+});
+test("open reconciles again right before the PR: a PR that appeared meanwhile stops it", async () => {
+  const w = fakeWorld({ inventory: (n) => n < 3 ? [[]] : [[pull(8, `observatory/${D}-4242-1`, { state: "open" })]] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /PR #8 .* is open \(before opening a PR\); left untouched/);
+  assert.ok(!w.calls.some((c) => /^(POST pulls|PATCH)/.test(c)));
+});
+test("open never overwrites an existing provenance file on disk (CLI writes with flag wx)", () => {
+  assert.match(rd("scripts/publish-measurement.js"), /writeFileSync\(p, data, \{ flag: "wx" \}\)/);
+});
+test("publisher CLI refuses to run without an explicit stage", () => {
+  const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/publish-measurement.js")], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /PUBLISH_STAGE must be prepare or open/);
+});
+
+// ---- ambiguous create: authenticate the candidate before closing (DOT-15) ----
+for (const [label, cand] of [
+  ["at another head SHA", exactPr({ head: { ref: `observatory/${D}-4242-1`, sha: "other", repo: { full_name: REPO } } })],
+  ["by another user id", exactPr({ user: { login: BOT, type: "Bot", id: 1 } })],
+  ["by a non-Bot account", exactPr({ user: { login: BOT, type: "User", id: BOT_USER_ID } })],
+  ["without an author", exactPr({ user: undefined })],
+]) {
+  test(`ambiguous create: candidate ${label} -> UNKNOWN, never closed`, async () => {
+    const w = fakeWorld({ createFails: new Error("HTTP 502"), headLookup: [cand] });
+    await assert.rejects(publish(ENV, w.deps, LIM), /state of observatory\/2026-11-09-4242-1 is UNKNOWN .*not at head h1 or not authored by/);
+    assert.ok(!w.calls.some((c) => /^PATCH /.test(c))); assert.equal(w.closed, false);
+  });
+}
+
+// ---- workflow wiring ----
+test("workflow: upload step is pinned, one-day, never overwrites, and gates the PR step", () => {
+  const y = wf("observe.yml");
+  const up = stepBlock(y, "Upload the run-scoped provenance artifact").join("\n");
+  assert.match(up, /uses: actions\/upload-artifact@[0-9a-f]{40}\n/);
+  for (const re of [/retention-days: 1$/m, /overwrite: false$/m, /if-no-files-found: error$/m, /name: \$\{\{ steps\.prepare\.outputs\.artifact-name \}\}$/m,
+    /path: \$\{\{ steps\.prepare\.outputs\.provenance-file \}\}$/m, /id: provenance$/m]) assert.match(up, re);
+  const open = stepBlock(y, "Open, gate and merge the publication PR").join("\n");
+  for (const re of [/PUBLISH_STAGE: open$/m, /ARTIFACT_ID: \$\{\{ steps\.provenance\.outputs\.artifact-id \}\}$/m,
+    /ARTIFACT_DIGEST: \$\{\{ steps\.provenance\.outputs\.artifact-digest \}\}$/m, /PREPARED_HEAD: \$\{\{ steps\.prepare\.outputs\.head \}\}$/m]) assert.match(open, re);
+  assert.match(stepBlock(y, "Prepare the publication branch and its provenance record").join("\n"), /PUBLISH_STAGE: prepare$/m);
+  const order = ["Prepare the publication branch and its provenance record", "Upload the run-scoped provenance artifact", "Open, gate and merge the publication PR"].map((n) => y.indexOf(`- name: ${n}`));
+  assert.ok(order[0] < order[1] && order[1] < order[2], "prepare, then upload, then open");
+  assert.doesNotMatch(y, /id-token|actions: write/, "no new permissions");
+});
+
+// ---- policy CLI end to end with provenance ----
+test("policy CLI: missing provenance artifact -> failure status", () => {
+  const fx = genuineFixture(plus()); fx.artifacts = { total_count: 0, artifacts: [] };
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 1); assert.equal(field(statusPost(r.calls), "state"), "failure");
+  assert.match(r.out, /no provenance artifact for run 4242 attempt 1/);
+});
+test("policy CLI: artifact inventory count disagrees with total_count -> failure (incomplete)", () => {
+  const fx = genuineFixture(plus()); fx.artifacts.total_count = 5;
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 1); assert.match(r.out, /artifact inventory of run 4242 is incomplete/);
+});
+test("policy CLI: an oversized download is refused, never buffered whole", () => {
+  const fx = genuineFixture(plus()); fx.zip = Buffer.alloc(50000, 1).toString("base64");
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 1); assert.match(r.out, /could not be downloaded/);
+});
+test("policy CLI: a duplicate PR from the same head -> failure", () => {
+  const fx = genuineFixture(plus()); fx.prs = [...fx.prs, { ...fx.prs[0], number: 8 }];
+  const r = runPolicyCli(fx);
+  assert.equal(r.status, 1); assert.match(r.out, /2 PRs exist/);
 });

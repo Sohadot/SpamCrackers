@@ -11,9 +11,10 @@
  *     - a PR of this run (either naming) that is open -> stop, untouched;
  *     - one that is merged -> "already published" ONLY if GitHub confirms all
  *       of: same repository for head and base, the expected base branch,
- *       authored by this App's bot identity, merged with a merge commit that
- *       the base branch contains, and the dated snapshot + evidence present
- *       and consistent at that merge commit and at the base tip. Anything
+ *       authored by this App's bot (login, type Bot and stable user id),
+ *       merged with a merge commit that the pinned base tip affirmatively
+ *       contains, whose own changes ADDED the dated snapshot + evidence,
+ *       byte-identical at the pinned base tip. Anything
  *       less is "conflicting evidence" -> stop. Either way nothing is written;
  *     - closed without merging -> kept as evidence; this attempt proceeds;
  *     - its own branch name already existing -> stop;
@@ -21,12 +22,20 @@
  *     Runs are serialized by the workflow's concurrency group (one
  *     observatory run, including re-run attempts, at a time); this scan is
  *     a check, not an atomic reservation;
- *  1. commits the measurement to observatory/<date>-<run id>-<run attempt>
- *     (unique per attempt, so a rerun never collides with an earlier
- *     attempt's branch) and opens a PR that records the run, attempt and date;
+ *  1. stage "prepare": commits the measurement to
+ *     observatory/<date>-<run id>-<run attempt> (unique per attempt, so a
+ *     rerun never collides with an earlier attempt's branch), pushes it
+ *     (never forced) and writes the provenance record for that exact head
+ *     (scripts/provenance.js). The workflow then uploads the record as a
+ *     one-day run-scoped artifact with a pinned action;
+ *     stage "open": only after a confirmed upload, re-checks that the branch
+ *     and record are exactly as prepared, reconciles again, and opens a PR
+ *     that records the run, attempt, base, date and the artifact id;
  *  2. waits until, on that exact head SHA, every "verify" check run succeeded
- *     and the trusted "publication-policy" status is success (if the branch is
- *     behind, it updates it once per attempt, max 3, and waits again);
+ *     and the trusted "publication-policy" status is success. If the base
+ *     moved meanwhile it does NOT update the branch (the new head would have
+ *     no provenance): the PR is closed, verified unmerged, and nothing is
+ *     published;
  *  3. merges with a squash merge pinned to that verified head SHA (the ruleset
  *     on the base branch independently enforces the same requirements);
  *  4. for the production base branch, waits for the GitHub Pages build of the
@@ -46,23 +55,33 @@
  */
 "use strict";
 const crypto = require("crypto");
+const path = require("path");
+const { BOT_USER_ID, artifactName, buildRecord, workflowRefFor, ENTRY } = require("./provenance");
 
 const PATHS = ["observatory/latest.json", "observatory/history", "observatory/evidence", "catalog.json"];
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
 class PublishError extends Error {}
 
+// PUBLISH_STAGE: "prepare" (reconcile, commit, push, write the provenance
+// record), then the workflow uploads the record as a run-scoped artifact, then
+// "open" (verify the prepared state, open the PR citing the artifact, gate and
+// merge). The CLI requires one of the two; calling publish() without a stage
+// runs both in one process and exists for the offline tests only.
 async function publish(env, deps, limits = {}) {
-  const L = { interval: 15000, checksTimeout: 20 * 60000, readyTimeout: 5 * 60000, pagesTimeout: 10 * 60000, liveTimeout: 10 * 60000, maxUpdates: 3, ...limits };
+  const L = { interval: 15000, checksTimeout: 20 * 60000, readyTimeout: 5 * 60000, pagesTimeout: 10 * 60000, liveTimeout: 10 * 60000, ...limits };
   const { gh, git, fetchBytes, sleep, log, readFile, now } = deps;
+  const stage = env.PUBLISH_STAGE || "both";
+  if (!["prepare", "open", "both"].includes(stage)) throw new PublishError(`NOT published: unknown PUBLISH_STAGE ${JSON.stringify(stage)}`);
   const R = env.GITHUB_REPOSITORY;
   const OWNER = String(R).split("/")[0];
   const base = env.PUBLISH_BASE || "main";
   const production = base === (env.DEFAULT_BRANCH || "main");
   const json = (args) => JSON.parse(gh(args));
 
-  if (!git(["status", "--porcelain", "--", ...PATHS]).trim()) {
+  if (stage !== "open" && !git(["status", "--porcelain", "--", ...PATHS]).trim()) {
     log("No change in measurements — nothing to publish.");
+    if (deps.setOutput) deps.setOutput("ready", "false");
     return { published: false, reason: "no-change" };
   }
   const D = JSON.parse(readFile("observatory/latest.json")).measuredDate;
@@ -73,6 +92,15 @@ async function publish(env, deps, limits = {}) {
   if (!/^[a-z0-9][a-z0-9-]*\[bot\]$/.test(bot))
     throw new PublishError(`NOT published: the App bot identity (BOT_NAME from the token step) is missing or malformed (${JSON.stringify(bot)})`);
   const branch = `observatory/${D}-${runId}-${attempt}`;
+  // provenance inputs: the workflow file and commit this job is running
+  const def = env.DEFAULT_BRANCH || "main";
+  const workflowRef = String(env.GITHUB_WORKFLOW_REF || ""), workflowSha = String(env.GITHUB_WORKFLOW_SHA || "");
+  if (workflowRef !== workflowRefFor(R, def) || !/^[0-9a-f]{40}$/.test(workflowSha))
+    throw new PublishError(`NOT published: this job is not running ${workflowRefFor(R, def)} at an exact commit (${JSON.stringify(workflowRef)}, ${JSON.stringify(workflowSha)})`);
+  const provDir = String(env.PROVENANCE_DIR || "");
+  if (!provDir) throw new PublishError("NOT published: PROVENANCE_DIR is not set");
+  const provFile = path.join(provDir, ENTRY);
+  const record = (headSha) => buildRecord({ repo: R, run: runId, attempt, workflowRef, workflowSha, branch, base, headSha, date: D });
   const title = `Observatory: weekly measurement ${D}`;
 
   // ---- reconciliation (read-only) ----
@@ -109,7 +137,8 @@ async function publish(env, deps, limits = {}) {
     if (!full.base || !full.base.repo || full.base.repo.full_name !== R) bad.push(`PR #${p.number} base repository is not ${R}`);
     if (!full.head || !full.head.repo || full.head.repo.full_name !== R) bad.push(`PR #${p.number} head repository is not ${R}`);
     if (!full.base || full.base.ref !== base) bad.push(`PR #${p.number} merged into ${full.base && full.base.ref}, not ${base}`);
-    if (!full.user || full.user.login !== bot || full.user.type !== "Bot") bad.push(`PR #${p.number} was authored by ${full.user && full.user.login}, not ${bot}`);
+    if (!full.user || full.user.login !== bot || full.user.type !== "Bot" || full.user.id !== BOT_USER_ID)
+      bad.push(`PR #${p.number} was authored by ${full.user && full.user.login} (id ${full.user && full.user.id}), not ${bot} (id ${BOT_USER_ID})`);
     if (bad.length) return bad;
     const ms = full.merge_commit_sha;
     let tip = null;
@@ -117,7 +146,8 @@ async function publish(env, deps, limits = {}) {
     if (typeof tip !== "string" || !/^\w+$/.test(tip)) return [`tip of ${base} could not be pinned to one commit`];
     let cmp = null;
     try { cmp = json([`repos/${R}/compare/${ms}...${tip}`]); } catch (e) { bad.push(`reachability of ${ms} from ${base} tip ${tip} unreadable`); }
-    if (cmp && !["ahead", "identical"].includes(cmp.status)) bad.push(`${base} tip ${tip} does not contain merge commit ${ms} (compare: ${cmp && cmp.status})`);
+    // only an affirmative answer proves ancestry; null or anything else fails closed
+    if (!cmp || !["ahead", "identical"].includes(cmp.status)) bad.push(`${base} tip ${tip} does not contain merge commit ${ms} (compare: ${cmp ? cmp.status : "no answer"})`);
     let files = null;
     try { const c = json([`repos/${R}/commits/${ms}`]); files = c && Array.isArray(c.files) ? c.files : null; } catch { files = null; }
     if (!files) bad.push(`files changed by merge ${ms} unreadable`);
@@ -148,6 +178,8 @@ async function publish(env, deps, limits = {}) {
     }
     return prior;
   };
+  let head;
+  if (stage !== "open") {
   for (const p of reconcile("before publishing")) log(`Earlier attempt of run ${runId}: PR #${p.number} (${p.head.ref}) closed without merging; kept as evidence.`);
   let existing;
   try { existing = json([`repos/${R}/git/matching-refs/heads/${branch}`]); }
@@ -162,15 +194,39 @@ async function publish(env, deps, limits = {}) {
     "commit", "-m", title]);
   try { git(["push", "origin", `HEAD:refs/heads/${branch}`]); } // never forced
   catch (e) { throw new PublishError(`NOT published: push of ${branch} was rejected (${String(e.message).split("\n")[0]}); no PR opened, nothing overwritten.`); }
-  let head = git(["rev-parse", "HEAD"]).trim();
+  head = git(["rev-parse", "HEAD"]).trim();
   // the inventory may have changed while we measured and pushed: check again
   // (the pushed branch is left in place as evidence; it is never deleted)
   reconcile(`after pushing ${branch}, before opening a PR`);
+  deps.writeFile(provFile, record(head));
+  const name = artifactName(runId, attempt, head);
+  if (deps.setOutput) { deps.setOutput("ready", "true"); deps.setOutput("artifact-name", name); deps.setOutput("head", head); deps.setOutput("provenance-file", provFile); }
+  log(`Prepared ${branch} at ${head}; provenance record written for artifact ${name}.`);
+  if (stage === "prepare") return { published: false, prepared: true, branch, head, artifactName: name };
+  } else {
+    // ---- open: the prepared state must be exactly what was recorded ----
+    head = git(["rev-parse", "HEAD"]).trim();
+    if (String(env.PREPARED_HEAD || "") !== head) throw new PublishError(`NOT published: prepared head ${JSON.stringify(env.PREPARED_HEAD)} is not the checked-out ${head}`);
+    let rec = null;
+    try { rec = readFile(provFile); } catch { rec = null; }
+    if (rec !== record(head)) throw new PublishError(`NOT published: provenance record at ${provFile} is missing or differs from the prepared state`);
+  }
+  // the uploaded artifact (upload step outputs); no artifact, no PR
+  const artifactId = String(env.ARTIFACT_ID || ""), artifactDigest = String(env.ARTIFACT_DIGEST || "");
+  if (!/^[1-9]\d*$/.test(artifactId) || !/^(sha256:)?[0-9a-f]{64}$/.test(artifactDigest))
+    throw new PublishError(`NOT published: provenance artifact upload not confirmed (id ${JSON.stringify(artifactId)}, digest ${JSON.stringify(artifactDigest)}); no PR opened. Branch kept.`);
+  let remote;
+  try { remote = json([`repos/${R}/git/matching-refs/heads/${branch}`]); }
+  catch (e) { throw new PublishError(`NOT published: could not re-read ${branch} (${String(e.message).split("\n")[0]}); no PR opened`); }
+  remote = Array.isArray(remote) ? remote.filter((r) => r.ref === `refs/heads/${branch}`) : null;
+  if (!remote || remote.length !== 1 || !remote[0].object || remote[0].object.sha !== head)
+    throw new PublishError(`NOT published: ${branch} is not exactly at the recorded head ${head}; no PR opened`);
+  reconcile("before opening a PR");
 
   let pr;
   try {
     pr = json(["-X", "POST", `repos/${R}/pulls`, "-f", `title=${title}`, "-f", `head=${branch}`, "-f", `base=${base}`,
-      "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nRun ${runId}, attempt ${attempt}, base ${base}, measured ${D}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
+      "-f", `body=Automated Observatory publication from ${env.RUN_URL || "the observatory workflow"}.\n\nRun ${runId}, attempt ${attempt}, base ${base}, measured ${D}.\n\nProvenance artifact ${artifactId}.\n\nMerged only after \`verify\` and \`publication-policy\` pass on the exact head SHA.`]).number;
     if (typeof pr !== "number") throw new Error("response has no PR number");
   } catch (e) {
     // the create may or may not have happened: find out before saying anything
@@ -186,6 +242,9 @@ async function publish(env, deps, limits = {}) {
       || !p.base || p.base.ref !== base || !p.base.repo || p.base.repo.full_name !== R))
       throw unknown("PR lookup returned an entry that is not exactly this branch -> base");
     if (!found.length) throw new PublishError(`NOT published: opening the PR failed (${why}); verified that no PR exists for ${branch}. Branch kept.`);
+    // authenticate before touching anything: the exact pushed head, the App's bot
+    if (found.some((p) => !p.head || p.head.sha !== head || !p.user || p.user.login !== bot || p.user.type !== "Bot" || p.user.id !== BOT_USER_ID))
+      throw unknown(`a PR for ${branch} is not at head ${head} or not authored by ${bot} (id ${BOT_USER_ID})`);
     const outcome = [];
     for (const p of found) {
       if (p.state === "open" && !p.merged_at) { try { gh(["-X", "PATCH", `repos/${R}/pulls/${p.number}`, "-f", "state=closed"]); } catch (e3) { log(`warning: close of PR #${p.number} reported: ${e3.message}`); } }
@@ -195,8 +254,9 @@ async function publish(env, deps, limits = {}) {
       else if (now && now.merged === true) outcome.push(`#${p.number} IS MERGED`);
       else outcome.push(`#${p.number} state UNKNOWN`);
     }
-    const sure = outcome.every((x) => /verified closed unmerged$/.test(x));
-    throw new PublishError(`NOT published: opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}.${sure ? "" : " Outcome UNKNOWN for at least one PR; left as found."} Needs human review.`);
+    const merged = outcome.filter((x) => /IS MERGED$/.test(x)), unknownState = outcome.filter((x) => /UNKNOWN$/.test(x));
+    if (merged.length) throw new PublishError(`opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}. A PR IS MERGED (verified); deployment NOT confirmed. Needs human review.`);
+    throw new PublishError(`NOT published: opening the PR reported an error (${why}) but PR(s) exist for ${branch}: ${outcome.join("; ")}.${unknownState.length ? " Outcome UNKNOWN for at least one PR; left as found." : ""} Needs human review.`);
   }
   log(`Opened PR #${pr} (${branch} -> ${base}) at ${head}`);
 
@@ -258,23 +318,12 @@ async function publish(env, deps, limits = {}) {
 
   let mergeSha;
   try {
-    for (let updates = 0; ; ) {
-      await waitForChecks(head);
-      if ((await waitForMergeable(head)) === "ready") {
-        if (!checksFor(head)) throw new PublishError(`checks on ${head} are no longer all successful`); // re-confirm right before merging
-        break;
-      }
-      if (++updates > L.maxUpdates) throw new PublishError(`base branch kept moving; gave up after ${L.maxUpdates} updates`);
-      log(`PR #${pr} is behind ${base}; updating the branch (attempt ${updates}) and re-verifying.`);
-      gh(["-X", "PUT", `repos/${R}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
-      const deadline = now() + L.checksTimeout;
-      for (;;) {
-        const h = json([`repos/${R}/pulls/${pr}`]).head.sha;
-        if (h !== head) { head = h; break; }
-        if (now() >= deadline) throw new PublishError("timed out waiting for the updated branch");
-        await sleep(L.interval);
-      }
-    }
+    await waitForChecks(head);
+    // The provenance artifact names this exact head SHA. Updating the branch
+    // would create a head no artifact attests, so a base that moved is not
+    // merged: the PR is closed (verified) and the next run publishes.
+    if ((await waitForMergeable(head)) !== "ready") throw new PublishError(`${base} moved after the provenance was recorded for ${head}; not updating the branch (a new head would have no provenance)`);
+    if (!checksFor(head)) throw new PublishError(`checks on ${head} are no longer all successful`); // re-confirm right before merging
     const m = json(["-X", "PUT", `repos/${R}/pulls/${pr}/merge`, "-f", `sha=${head}`, "-f", "merge_method=squash",
       "-f", `commit_title=${title} (#${pr})`]);
     if (!m.merged || !m.sha) throw new PublishError(`merge refused: ${m.message || "unknown"}`);
@@ -345,12 +394,15 @@ function realDeps() {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     log: (s) => console.log(s),
     readFile: (p) => fs.readFileSync(p, "utf8"),
+    writeFile: (p, data) => { fs.mkdirSync(require("path").dirname(p), { recursive: true }); fs.writeFileSync(p, data, { flag: "wx" }); }, // never overwrites
+    setOutput: (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); },
     now: () => Date.now(),
   };
 }
 
 module.exports = { publish, PublishError, PATHS };
 if (require.main === module) {
+  if (!["prepare", "open"].includes(process.env.PUBLISH_STAGE)) { console.error("::error::PUBLISH_STAGE must be prepare or open"); process.exit(1); }
   publish(process.env, realDeps()).then((r) => {
     if (process.env.GITHUB_STEP_SUMMARY) require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, "```\n" + JSON.stringify(r, null, 2) + "\n```\n");
   }, (e) => { console.error(`::error::${e.message}`); process.exit(1); });
