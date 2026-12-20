@@ -310,6 +310,11 @@ test("trust: required check names stay stable (ruleset matches by name)", () => 
 const BASE_LATEST = JSON.stringify({ measuredDate: BASE_D }) + "\n";
 const BASE_CATALOG = (() => { const c = JSON.parse(rd("catalog.json")); c.generated = BASE_D; c.datasets.find((d) => d.id === "observatory").version = BASE_D; return JSON.stringify(c, null, 2) + "\n"; })();
 const LATEST = Buffer.from(JSON.stringify({ measuredDate: D, generated: "2026-11-09T12:00:00.000Z" }, null, 2) + "\n");
+// the publication-policy run that posted the decision, and its own job's
+// check-run ("evaluate", not a required check) on the same head
+const POLICY_RUN_URL = `https://github.com/${REPO}/actions/runs/777`;
+const evalRun = (sha, status = "completed", conclusion = "success", over = {}) => ({ name: "evaluate", status, conclusion: status === "completed" ? conclusion : null,
+  app: { slug: "github-actions" }, head_sha: sha, id: 888, details_url: `${POLICY_RUN_URL}/job/888`, ...over });
 function fakeWorld(o = {}) {
   const w = {
     calls: [], gitCalls: [], heads: ["h1"], merged: null, t: 0, closed: false, comments: [], checkReads: {}, compares: [], files: {}, outputs: {},
@@ -362,15 +367,16 @@ function fakeWorld(o = {}) {
     if ((m = p.match(/commits\/([^/]+)\/check-runs/))) {
       w.checkReads[m[1]] = (w.checkReads[m[1]] || 0) + 1;
       const c = w.checks(m[1], w.t, w.checkReads[m[1]]);
-      return JSON.stringify({ check_runs: c.verify.map(([status, conclusion, app, sha]) => ({ name: "verify", status, conclusion,
-        app: { slug: app || "github-actions" }, head_sha: sha || m[1] })).concat([{ name: "evaluate", status: "completed", conclusion: "success", app: { slug: "github-actions" }, head_sha: m[1] }]) });
+      return JSON.stringify({ ...(c.totalCount !== undefined ? { total_count: c.totalCount } : {}), check_runs: c.verify.map(([status, conclusion, app, sha]) => ({ name: "verify", status, conclusion,
+        app: { slug: app || "github-actions" }, head_sha: sha || m[1] })).concat(c.others !== undefined ? c.others : [evalRun(m[1])]) });
     }
     if ((m = p.match(/commits\/([^/]+)\/statuses/))) {
-      const c = w.checks(m[1], w.t, w.checkReads[m[1]] || 0);
+      w.statusReads = (w.statusReads || 0) + 1;
+      const c = w.checks(m[1], w.t, w.checkReads[m[1]] || 0, w.statusReads);
       const cited = /Provenance artifact (\d+)\./.exec((w.pr && w.pr.body) || "");
       const decision = c.decision !== undefined ? c.decision : decisionFor({ number: 7, base: (w.pr && w.pr.base) || "main", artifactId: cited ? cited[1] : "0", digest: o.digest || "ef".repeat(32) });
       const list = c.statuses || (c.policy ? [{ context: "publication-policy", state: c.policy, description: c.policy === "success" ? decision : "x",
-        created_at: "2026-11-09T07:05:00Z", creator: { login: c.policyCreator || "github-actions[bot]" } }] : []);
+        created_at: "2026-11-09T07:05:00Z", creator: { login: c.policyCreator || "github-actions[bot]" }, target_url: c.policyUrl !== undefined ? c.policyUrl : POLICY_RUN_URL }] : []);
       return JSON.stringify(list);
     }
     if (method === "GET" && /\/pulls\/7$/.test(p)) {
@@ -687,7 +693,7 @@ test("ready: 'clean' but mergeable still null -> waits, then merges when compute
 });
 
 for (const [label, state, re] of [
-  ["unstable (a non-required check failing)", "unstable", /mergeable_state unstable/],
+  ["unstable that persists after the policy check-run succeeded", "unstable", /mergeable_state unstable\): still not ready 4 reads after the publication-policy check-run succeeded/],
   ["an unrecognised state", "weird", /unexpected mergeable_state "weird"/],
   ["'clean' with mergeable=false", { state: "clean", mergeable: false }, /unexpected mergeable_state "clean" \(mergeable=false\)/],
   ["a draft PR", { state: "clean", draft: true }, /PR is a draft/],
@@ -1994,3 +2000,390 @@ for (const [name, o, re] of guardRefusals) {
     assert.ok(!w.gitCalls.some((c) => c.startsWith("checkout -b")), "no attempt branch built");
   });
 }
+
+// =========================================================================
+// 9. merge readiness while the publication-policy job's own check-run is
+//    still running (P5 run 50607488070, PR #65; GM-072)
+// =========================================================================
+// The live sequence on PR #65's head: both verify check-runs succeeded, the
+// bound publication-policy status was posted at 09:27:57 by the policy job,
+// whose own (non-required) check-run "evaluate" was still in progress until
+// 09:27:59; GitHub reports mergeable_state "unstable" while a non-required
+// check has not succeeded. Modelled here in fake milliseconds: the decision
+// appears at t=2000, evaluate completes at t=4000, the PR reads clean after.
+const p5World = (o = {}) => {
+  const decisionAt = o.decisionAt ?? 2000, evalDoneAt = o.evalDoneAt ?? 4000, cleanAt = o.cleanAt ?? evalDoneAt;
+  return fakeWorld({
+    checks: (sha, t) => ({ verify: [["completed", "success"], ["completed", "success"]], policy: t >= decisionAt ? "success" : null,
+      ...(o.policyUrl !== undefined ? { policyUrl: o.policyUrl } : {}),
+      others: o.others ? o.others(sha, t) : [t >= evalDoneAt ? evalRun(sha, "completed", o.evalConclusion || "success") : evalRun(sha, "in_progress")] }),
+    mergeable: o.mergeable || ((h, t) => (t >= cleanAt ? "clean" : "unstable")),
+    ...(o.world || {}),
+  });
+};
+// no write of any kind besides opening the PR, closing it and the comment
+const noWrite = (w) => {
+  noMerge(w);
+  const writes = w.calls.filter((c) => !c.startsWith("GET "));
+  assert.deepEqual(writes.filter((c) => !["POST pulls", "PATCH pulls/7", "POST issues/7/comments"].includes(c)), [], "no other write");
+};
+
+test("P5 regression: approved status while the policy job's own evaluate check-run is still running (unstable) -> waits, then merges on clean", async () => {
+  let mergedAt = null;
+  const w = p5World({ world: { merge: (sha) => { mergedAt = w.t; return { merged: true, sha: "m1", _sha: sha }; } } });
+  const r = await publish(ENV, w.deps, LIM);
+  assert.equal(r.published, true);
+  assert.deepEqual(w.merged, { sha: "h1", merge_method: "squash", commit_title: `Observatory: weekly measurement ${D} (#7)` });
+  assert.ok(mergedAt >= 4000, "merged only after evaluate completed and the PR read clean");
+  assert.ok(w.calls.indexOf("PUT pulls/7/merge") > w.calls.lastIndexOf("GET compare/main...h1"), "compare, then the pinned merge");
+});
+
+test("P5 regression: clean only a few reads after the policy check-run succeeded (propagation) -> merges", async () => {
+  let mergedAt = null;
+  const w = p5World({ cleanAt: 6000, world: { merge: (sha) => { mergedAt = w.t; return { merged: true, sha: "m1", _sha: sha }; } } });
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+  assert.ok(mergedAt >= 6000, "never merged while unstable");
+});
+
+test("P5 regression: a PR that is ready at once takes the unchanged path (no extra check reads, no wait)", async () => {
+  let mergedAt = null;
+  const w = fakeWorld({ merge: (sha) => { mergedAt = w.t; return { merged: true, sha: "m1", _sha: sha }; } });
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+  assert.equal(w.checkReads.h1, 2, "one read to see the checks pass, one re-confirmation before merging");
+  assert.equal(mergedAt, 0, "no wait at all before merging");
+});
+
+// ---- actual failures of the policy job's own check-run ----
+for (const concl of ["failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale"]) {
+  test(`P5 regression: the policy job's check-run concludes "${concl}" while unstable -> NOT published, no write`, async () => {
+    const w = p5World({ evalConclusion: concl, cleanAt: Infinity });
+    await assert.rejects(publish(ENV, w.deps, LIM), new RegExp(`mergeable_state unstable\\): the publication-policy run 777 check-run "evaluate" is completed/${concl}`));
+    noWrite(w);
+  });
+}
+
+test("P5 regression: an unknown check-run status on the policy job -> NOT published", async () => {
+  const w = p5World({ others: (sha) => [evalRun(sha, "requested")] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /check-run "evaluate" is requested\//);
+  noWrite(w);
+});
+
+// ---- identity: missing, ambiguous, alien ----
+const unstableCases = [
+  ["no evaluate check-run at all", { others: () => [] }, /expected exactly one identified "evaluate" check-run of publication-policy run 777 on h1, found none/],
+  ["two evaluate check-runs of the same policy run", { others: (sha) => [evalRun(sha, "in_progress"), evalRun(sha, "in_progress", null, { details_url: `${POLICY_RUN_URL}/job/889` })] }, /found "evaluate", "evaluate"/],
+  ["a same-run check-run under another name", { others: (sha) => [evalRun(sha, "in_progress", null, { name: "evaluate-2" })] }, /found "evaluate-2"/],
+  ["an evaluate check-run from another app", { others: (sha) => [evalRun(sha, "in_progress", null, { app: { slug: "evil-ci" } })] }, /unexpected check-run "evaluate" \(app "evil-ci"/],
+  ["an evaluate check-run for another SHA", { others: () => [evalRun("old-head", "in_progress")] }, /unexpected check-run "evaluate" .*head "old-head"/],
+  ["an evaluate check-run of a different Actions run (name alone)", { others: (sha) => [evalRun(sha, "in_progress", null, { details_url: `https://github.com/${REPO}/actions/runs/778/job/888` })] }, /is not the publication-policy run 777/],
+  ["an evaluate check-run of another repository's run", { others: (sha) => [evalRun(sha, "in_progress", null, { details_url: `https://github.com/evil/fork/actions/runs/777/job/888` })] }, /is not the publication-policy run 777/],
+  ["an evaluate check-run with no job URL", { others: (sha) => [evalRun(sha, "in_progress", null, { details_url: undefined })] }, /is not the publication-policy run 777/],
+  ["a third-party check-run still pending beside the policy job", { others: (sha) => [evalRun(sha, "in_progress"), { name: "lint", status: "in_progress", conclusion: null, app: { slug: "other-ci" }, head_sha: sha }] }, /unexpected check-run "lint" \(app "other-ci"/],
+  ["a decision status with no run link", { policyUrl: "" }, /does not link its GitHub Actions run \(""\)/],
+  ["a decision status linking another repository", { policyUrl: "https://github.com/evil/fork/actions/runs/777" }, /does not link its GitHub Actions run/],
+  ["a decision status linking another host", { policyUrl: `https://example.invalid/${REPO}/actions/runs/777` }, /does not link its GitHub Actions run/],
+  ["a decision status linking a job, not a run", { policyUrl: `${POLICY_RUN_URL}/job/888` }, /does not link its GitHub Actions run/],
+];
+for (const [label, o, re] of unstableCases) {
+  test(`P5 regression: unstable with ${label} -> NOT published, no write`, async () => {
+    const w = p5World({ ...o, cleanAt: Infinity });
+    await assert.rejects(publish(ENV, w.deps, LIM), re);
+    noWrite(w);
+  });
+}
+
+test("P5 regression: an incomplete check-run list (total_count disagrees) while unstable -> NOT published", async () => {
+  const w = fakeWorld({ checks: (sha) => ({ verify: [["completed", "success"]], policy: "success", totalCount: 5, others: [evalRun(sha, "in_progress")] }), mergeable: () => "unstable" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /check-run list for h1 is incomplete or malformed/);
+  noWrite(w);
+});
+
+// ---- timeouts and state transitions ----
+test("P5 regression: the policy check-run stays in progress past readyTimeout -> NOT published (timeout)", async () => {
+  const w = p5World({ evalDoneAt: Infinity });
+  await assert.rejects(publish(ENV, w.deps, LIM), /PR did not become ready with the bound publication-policy check-run successful within 20s \(mergeable_state unstable wait, deadline reached\)/);
+  noWrite(w);
+  assert.ok(w.t <= 2000 + LIM.readyTimeout + LIM.interval, "bounded by readyTimeout");
+});
+
+test("P5 regression: unstable persists after the policy check-run succeeded -> NOT published after the settle bound", async () => {
+  const w = p5World({ cleanAt: Infinity });
+  await assert.rejects(publish(ENV, w.deps, LIM), /still not ready 4 reads after the publication-policy check-run succeeded/);
+  noWrite(w);
+  assert.ok(w.t <= 4000 + 5 * LIM.interval);
+});
+
+test("P5 regression: the policy check-run goes back to pending after succeeding -> NOT published", async () => {
+  const w = p5World({ cleanAt: Infinity, others: (sha, t) => [t >= 4000 && t < 5000 ? evalRun(sha) : evalRun(sha, "in_progress")] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /went back to pending after it succeeded/);
+  noWrite(w);
+});
+
+test("P5 regression: unstable, then unknown/blocked, then clean -> merges (other transient states unchanged)", async () => {
+  const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : t < 4000 ? "unknown" : t < 5000 ? "blocked" : "clean") });
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+});
+
+test("P5 regression: unstable, then dirty -> NOT published", async () => {
+  const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : "dirty") });
+  await assert.rejects(publish(ENV, w.deps, LIM), /PR conflicts with the base branch/);
+  noWrite(w);
+});
+
+test("P5 regression: 'clean' with mergeable=false after unstable -> NOT published", async () => {
+  const w = p5World({ mergeable: (h, t) => (t < 4000 ? "unstable" : { state: "clean", mergeable: false }) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /unexpected mergeable_state "clean" \(mergeable=false\)/);
+  noWrite(w);
+});
+
+// ---- the PR, base or head move while waiting ----
+test("P5 regression: the PR head moves while waiting out unstable -> NOT published", async () => {
+  const w = p5World();
+  const inner = w.mergeable; w.mergeable = (h, t) => { if (t >= 3000 && w.heads.length === 1) w.heads.push("h2"); return inner(h, t); };
+  await assert.rejects(publish(ENV, w.deps, LIM), /PR head moved from h1 to h2 outside this job/);
+  noWrite(w);
+});
+
+test("P5 regression: the PR base is changed while waiting -> NOT published", async () => {
+  const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : { state: "unstable", baseRef: "observatory-canary" }) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /PR base was changed to observatory-canary, not main/);
+  noWrite(w);
+});
+
+test("P5 regression: the base moves while waiting (behind) -> not updated, NOT published", async () => {
+  const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : "behind") });
+  await assert.rejects(publish(ENV, w.deps, LIM), /moved after the provenance was recorded/);
+  assert.ok(!w.calls.includes("PUT pulls/7/update-branch"));
+  noWrite(w);
+});
+
+test("P5 regression: clean after waiting but compare shows the base moved -> NOT published", async () => {
+  const w = p5World({ world: { compare: () => ({ behind_by: 1 }) } });
+  await assert.rejects(publish(ENV, w.deps, LIM), /moved after the provenance was recorded/);
+  noWrite(w);
+});
+
+test("P5 regression: the PR is closed or made a draft by someone while waiting -> NOT published", async () => {
+  for (const r of [{ state: "unstable", prState: "closed" }, { state: "unstable", draft: true }]) {
+    const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : r) });
+    await assert.rejects(publish(ENV, w.deps, LIM), /PR is closed, not open|PR is a draft/);
+    noWrite(w);
+  }
+});
+
+test("P5 regression: the PR author or artifact citation no longer matches while waiting -> NOT published", async () => {
+  const w = p5World({ world: { prMeta: { user: { login: "someone", type: "User", id: 1 } } } });
+  await assert.rejects(publish(ENV, w.deps, LIM), /no longer matches this publication/);
+  noWrite(w);
+});
+
+// ---- required checks and the exact decision are re-checked on every unstable read ----
+test("P5 regression: the decision is replaced by one for another PR while waiting -> NOT published", async () => {
+  const w = fakeWorld({ checks: (sha, t) => ({ verify: [["completed", "success"]], policy: "success", others: [evalRun(sha, "in_progress")],
+    ...(t >= 3000 ? { decision: decisionFor({ number: 8, base: "main", artifactId: "99", digest: "ef".repeat(32) }) } : {}) }), mergeable: () => "unstable" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /does not approve PR #7 -> main with artifact 99/);
+  noWrite(w);
+});
+
+test("P5 regression: a newer failing policy decision while waiting -> NOT published", async () => {
+  const w = fakeWorld({ checks: (sha, t) => ({ verify: [["completed", "success"]], policy: t >= 3000 ? "failure" : "success", others: [evalRun(sha, "in_progress")] }), mergeable: () => "unstable" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /publication-policy is failure/);
+  noWrite(w);
+});
+
+test("P5 regression: the decision status is re-posted by a non-Actions identity while waiting -> NOT published", async () => {
+  const w = fakeWorld({ checks: (sha, t) => ({ verify: [["completed", "success"]], policy: "success", policyCreator: t >= 3000 ? "intruder" : undefined, others: [evalRun(sha, "in_progress")] }), mergeable: () => "unstable" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /not posted by GitHub Actions/);
+  noWrite(w);
+});
+
+test("P5 regression: a verify re-run fails while waiting -> NOT published", async () => {
+  const w = fakeWorld({ checks: (sha, t) => ({ verify: [["completed", t >= 3000 ? "failure" : "success"]], policy: "success", others: [evalRun(sha, "in_progress")] }), mergeable: () => "unstable" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /verify check concluded "failure"/);
+  noWrite(w);
+});
+
+test("P5 regression: a verify re-run is pending while waiting -> NOT published (required checks must stay complete)", async () => {
+  const w = fakeWorld({ checks: (sha, t) => ({ verify: [[t >= 3000 ? "in_progress" : "completed", t >= 3000 ? null : "success"]], policy: "success", others: [evalRun(sha, "in_progress")] }), mergeable: () => "unstable" });
+  await assert.rejects(publish(ENV, w.deps, LIM), /verify \+ the bound publication-policy decision are no longer all successful/);
+  noWrite(w);
+});
+
+test("P5 regression: the canary path waits out the same race and merges", async () => {
+  const w = p5World();
+  const r = await publish({ ...ENV, PUBLISH_BASE: "observatory-canary" }, w.deps, LIM);
+  assert.equal(r.published, "canary");
+});
+
+// =========================================================================
+// 10. once the special wait has begun, readiness alone never ends it
+//     (DOT-42, GM-074): the same bound evaluate job must have succeeded,
+//     re-validated right before the merge; evidence comes from the same
+//     validated reads; late readiness after the deadline is refused
+// =========================================================================
+const trackMerge = (o = {}) => { const box = { at: null }; return { box, merge: (sha) => { box.at = box.w.t; return { merged: true, sha: "m1", _sha: sha }; } }; };
+const p5Tracked = (o) => { const tm = trackMerge(); const w = p5World({ ...o, world: { ...(o.world || {}), merge: tm.merge } }); tm.box.w = w; return { w, merged: () => tm.box.at }; };
+
+for (const ready of ["clean", "has_hooks"]) {
+  test(`special wait: PR reads ${ready} while the bound evaluate job is still pending -> keeps waiting, merges only after it succeeds`, async () => {
+    const { w, merged } = p5Tracked({ evalDoneAt: 6000, mergeable: (h, t) => (t < 3000 ? "unstable" : ready) });
+    assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+    assert.ok(merged() >= 6000, `merged at ${merged()} before the bound evaluate job succeeded`);
+  });
+}
+
+test("special wait: PR reads clean while the bound evaluate job stays pending until the deadline -> NOT published (timeout)", async () => {
+  const w = p5World({ evalDoneAt: Infinity, mergeable: (h, t) => (t < 3000 ? "unstable" : "clean") });
+  await assert.rejects(publish(ENV, w.deps, LIM), /mergeable_state unstable|stayed/);
+  noWrite(w);
+});
+
+for (const [label, others] of [
+  ["failed", (sha) => [evalRun(sha, "completed", "failure")]],
+  ["cancelled", (sha) => [evalRun(sha, "completed", "cancelled")]],
+  ["of unknown status", (sha) => [evalRun(sha, "requested")]],
+  ["replaced by another job of the same run", (sha) => [evalRun(sha, "completed", "success", { id: 999, details_url: `${POLICY_RUN_URL}/job/999` })]],
+  ["replaced by a job of another run", (sha) => [evalRun(sha, "completed", "success", { id: 999, details_url: `https://github.com/${REPO}/actions/runs/778/job/999` })]],
+  ["gone", () => []],
+  ["joined by a second check-run", (sha) => [evalRun(sha), evalRun(sha, "completed", "success", { id: 999, details_url: `${POLICY_RUN_URL}/job/999` })]],
+]) {
+  test(`special wait: PR reads clean while the bound evaluate job is ${label} -> NOT published, no write`, async () => {
+    const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : "clean"),
+      others: (sha, t) => [...(t < 3000 ? [evalRun(sha, "in_progress", null, { id: 888 })] : others(sha).map((c) => ({ id: 888, ...c })))] });
+    await assert.rejects(publish(ENV, w.deps, LIM), /mergeable_state unstable/);
+    noWrite(w);
+  });
+}
+
+test("special wait: the bound evaluate job regresses to pending after success while the PR reads clean -> NOT published", async () => {
+  // t=2000 unstable + pending (wait starts); t=3000 unstable + success; t=4000 clean but pending again
+  const w = p5World({ mergeable: (h, t) => (t < 4000 ? "unstable" : "clean"),
+    others: (sha, t) => [t >= 3000 && t < 4000 ? evalRun(sha) : evalRun(sha, "in_progress")] });
+  await assert.rejects(publish(ENV, w.deps, LIM), /went back to pending after it succeeded/);
+  noWrite(w);
+});
+
+test("special wait: the decision status's run link changes after the wait began (same text) -> NOT published", async () => {
+  const w = p5World({ mergeable: (h, t) => (t < 3000 ? "unstable" : "clean") });
+  const inner = w.checks; w.checks = (sha, t, n, sn) => ({ ...inner(sha, t, n, sn), ...(t >= 3000 ? { policyUrl: `https://github.com/${REPO}/actions/runs/778` } : {}) });
+  await assert.rejects(publish(ENV, w.deps, LIM), /mergeable_state unstable/);
+  noWrite(w);
+});
+
+test("special wait: two newest decision statuses at the same time with the same text but different run links -> NOT published", async () => {
+  const st = (url) => ({ context: "publication-policy", state: "success", description: null, created_at: "2026-11-09T07:05:00Z", creator: { login: "github-actions[bot]" }, target_url: url });
+  const w = p5World();
+  const inner = w.checks; w.checks = (sha, t, n, sn) => {
+    const c = inner(sha, t, n, sn); if (t < 2000) return c;
+    const cited = /Provenance artifact (\d+)\./.exec((w.pr && w.pr.body) || "");
+    const d = decisionFor({ number: 7, base: "main", artifactId: cited ? cited[1] : "0", digest: "ef".repeat(32) });
+    return { ...c, statuses: [{ ...st(POLICY_RUN_URL), description: d }, { ...st(`https://github.com/${REPO}/actions/runs/778`), description: d }] };
+  };
+  await assert.rejects(publish(ENV, w.deps, LIM), /mergeable_state unstable/);
+  noWrite(w);
+});
+
+test("special wait: inconsistent status reads (a second, unvalidated read names another run) -> NOT published", async () => {
+  // A statuses read that directly follows another statuses read (validate, then consume a second
+  // read) returns a newest status that is NOT a valid decision for this PR but links run 999.
+  // The only evaluate check-run on the head belongs to run 999; it succeeds and the PR reads clean
+  // at t=4000. Binding the run from anything but the validated decision (run 777) would merge.
+  const w = p5World({ mergeable: (h, t) => (t < 4000 ? "unstable" : "clean"),
+    others: (sha, t) => [evalRun(sha, t >= 4000 ? "completed" : "in_progress", "success", { details_url: `https://github.com/${REPO}/actions/runs/999/job/1` })] });
+  let prev = "", consec = false;
+  const gh0 = w.deps.gh;
+  w.deps.gh = (args, opt) => { const p = args.find((x) => String(x).startsWith("repos/")) || ""; const isSt = /\/statuses/.test(p); consec = isSt && /\/statuses/.test(prev); prev = p; return gh0(args, opt); };
+  const inner = w.checks;
+  w.checks = (sha, t, n, sn) => {
+    const c = inner(sha, t, n, sn);
+    if (!consec) return c;
+    return { ...c, statuses: [{ context: "publication-policy", state: "success", description: "approved #8 -> main artifact 1 sha256:" + "00".repeat(32),
+      created_at: "2026-11-09T07:06:00Z", creator: { login: "github-actions[bot]" }, target_url: `https://github.com/${REPO}/actions/runs/999` }] };
+  };
+  await assert.rejects(publish(ENV, w.deps, LIM), /is not the publication-policy run 777/);
+  noWrite(w);
+});
+
+test("special wait: readiness that first appears at the deadline is refused (no late merge)", async () => {
+  // wait starts at t=2000 (deadline 22000); evaluate succeeds and the PR reads clean exactly at 22000
+  const w = p5World({ evalDoneAt: 22000, cleanAt: 22000 });
+  await assert.rejects(publish(ENV, w.deps, LIM), /stayed "unstable"|deadline/);
+  noWrite(w);
+});
+
+test("special wait: readiness after the settle bound is refused", async () => {
+  const w = p5World({ evalDoneAt: 3000, cleanAt: 10000 });
+  await assert.rejects(publish(ENV, w.deps, LIM), /still not ready 4 reads after/);
+  noWrite(w);
+});
+
+test("special wait: the final pre-merge re-validation sees the bound evaluate job no longer successful -> NOT published", async () => {
+  // the job reads success on the ready read, then is replaced right before the merge
+  let readyAt = null;
+  const w = p5World({ cleanAt: 4000, others: (sha, t) => [readyAt !== null ? evalRun(sha, "completed", "success", { id: 999, details_url: `${POLICY_RUN_URL}/job/999` }) : t >= 4000 ? evalRun(sha) : evalRun(sha, "in_progress")] });
+  const innerCmp = w.deps.gh; w.deps.gh = (args, opt) => { const r = innerCmp(args, opt); if (args.some((a) => /compare\//.test(a))) readyAt = w.t; return r; };
+  await assert.rejects(publish(ENV, w.deps, LIM), /mergeable_state unstable/);
+  noWrite(w);
+});
+
+test("special wait: the immediately-ready path never enters the special wait (unchanged reads)", async () => {
+  const w = fakeWorld({ checks: (sha) => ({ verify: [["completed", "success"]], policy: "success", others: [evalRun(sha, "in_progress")] }) });
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true, "a PR clean at the first read merges as before, whatever evaluate shows");
+  assert.equal(w.checkReads.h1, 2);
+});
+
+// =========================================================================
+// 11. the special-wait deadline also binds the synchronous reads that supply
+//     the first ready evidence, the compare and the final revalidation
+//     (DOT-43, GM-075). Fake API latency: the response is computed when the
+//     request starts, the clock advances while it is in flight.
+// =========================================================================
+// The special wait starts at t=2000 (deadline 22000); evaluate succeeds and
+// the PR reads clean from t=21000, the last poll before the deadline.
+const latencyWorld = (match, ms = 1500, o = {}) => {
+  const { w, merged } = p5Tracked({ evalDoneAt: 21000, cleanAt: 21000, ...o });
+  const gh0 = w.deps.gh; let fired = false;
+  w.deps.gh = (args, opt) => {
+    const p = args.find((x) => String(x).startsWith("repos/")) || "";
+    const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : "GET";
+    const r = gh0(args, opt);
+    if (!fired && method === "GET" && match(p, w)) { fired = true; w.t += ms; }
+    return r;
+  };
+  return { w, merged };
+};
+const after21 = (re) => (p, w) => w.t >= 21000 && re.test(p);
+
+for (const [label, match] of [
+  ["the PR read that first reports clean", after21(/\/pulls\/7$/)],
+  ["the check-run read that first shows the bound evaluate job successful", after21(/\/check-runs/)],
+  ["the status read of the ready evidence", after21(/\/statuses/)],
+  ["the compare read", after21(/\/compare\//)],
+]) {
+  test(`deadline: ${label} crosses the special-wait deadline -> NOT published, no merge request`, async () => {
+    const { w } = latencyWorld(match);
+    await assert.rejects(publish(ENV, w.deps, LIM), /deadline reached/);
+    noWrite(w);
+  });
+}
+
+test("deadline: the final pre-merge revalidation crosses the special-wait deadline -> NOT published, no merge request", async () => {
+  // the last statuses read before the merge is the final bound-job revalidation (after the compare)
+  const { w } = latencyWorld((p, w) => w.compares.length > 0 && /\/statuses/.test(p) && w.calls.filter((c) => /statuses/.test(c)).length >= 1
+    && w.calls.slice(w.calls.lastIndexOf(`GET compare/main...h1`)).filter((c) => /statuses/.test(c)).length >= 2);
+  await assert.rejects(publish(ENV, w.deps, LIM), /deadline reached/);
+  noWrite(w);
+});
+
+test("deadline: the same reads with latency that stays inside the deadline -> merges", async () => {
+  const { w, merged } = latencyWorld(after21(/\/pulls\/7$/), 200);
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+  assert.ok(merged() < 22000, `merge initiated at ${merged()}, before the deadline`);
+});
+
+test("deadline: an immediately-ready PR is unaffected by read latency past readyTimeout (unchanged path)", async () => {
+  const w = fakeWorld();
+  const gh0 = w.deps.gh;
+  w.deps.gh = (args, opt) => { const r = gh0(args, opt); if (/compare\//.test(args.join(" "))) w.t += LIM.readyTimeout + 5000; return r; };
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+});
