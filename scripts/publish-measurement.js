@@ -387,8 +387,12 @@ async function publish(env, deps, limits = {}) {
   // A result only counts if GitHub Actions produced it for this exact SHA. A
   // "verify" check from any other app, or a publication-policy status posted
   // by anyone but GitHub Actions, is treated as tampering: fail closed.
-  const checksFor = (sha) => {
-    const runs = json([`repos/${R}/commits/${sha}/check-runs?per_page=100`]).check_runs.filter((c) => c.name === "verify");
+  // readChecks returns the objects it validated (the same two reads), so a
+  // caller never consumes a second, unvalidated read of either list.
+  const readChecks = (sha) => {
+    const cr = json([`repos/${R}/commits/${sha}/check-runs?per_page=100`]);
+    const all = cr.check_runs;
+    const runs = all.filter((c) => c.name === "verify");
     const alien = runs.find((c) => !c.app || c.app.slug !== "github-actions" || c.head_sha !== sha);
     if (alien) throw new PublishError(`a "verify" check on ${sha} was not produced by GitHub Actions for that SHA`);
     const pols = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy"); // newest first
@@ -406,8 +410,9 @@ async function publish(env, deps, limits = {}) {
     // destination and the uploaded artifact (id and digest)
     if (pol && pol.state === "success" && pol.description !== decision)
       throw new PublishError(`publication-policy success on ${sha} does not approve PR #${pr} -> ${base} with artifact ${artifactId} (decision ${JSON.stringify(pol.description)}; stale, other PR, other destination or other artifact)`);
-    return runs.length > 0 && runs.every((c) => c.status === "completed") && !!pol && pol.state === "success";
+    return { ok: runs.length > 0 && runs.every((c) => c.status === "completed") && !!pol && pol.state === "success", all, total: cr.total_count, pol, pols };
   };
+  const checksFor = (sha) => readChecks(sha).ok;
   const waitForChecks = async (sha) => {
     const deadline = now() + L.checksTimeout;
     while (!checksFor(sha)) {
@@ -428,35 +433,49 @@ async function publish(env, deps, limits = {}) {
   // not succeeded, pending included. The publication-policy job posts its
   // decision before its own check-run finishes, so for a few seconds after
   // the decision that check-run is the one non-required check still running
-  // (P5 run 50607488070, PR #65). "unstable" is waited out only while that
-  // check-run is positively identified: GitHub Actions, this exact head, and
-  // its job URL inside the very run the bound decision's status links to.
-  // Anything else on the head (another check-run, another app, another SHA,
-  // a second candidate, an unlinkable decision) or a check-run that concluded
-  // other than success fails closed, as before. After it succeeds, "unstable"
-  // gets at most UNSTABLE_SETTLE_POLLS more reads to turn clean; every wait
-  // stays inside readyTimeout. An unstable PR is never merged.
+  // (P5 run 50607488070, PR #65). The first "unstable" read starts a special
+  // wait that binds, from ONE validated read of the statuses and check-runs
+  // (readChecks), the run the bound decision links to and that run's single
+  // "evaluate" check-run (GitHub Actions, this exact head, job URL inside that
+  // run, id). Every later read re-validates the required checks and the exact
+  // decision and requires the same run link and the same check-run; a changed,
+  // ambiguous or replaced link, another check-run, an incomplete list or an
+  // unsuccessful job fails closed. Once in the special wait the PR leaves it
+  // for a merge only when that same job has succeeded AND the PR is ready on
+  // its own terms; "clean"/"has_hooks" while the job is pending keeps waiting.
+  // After the job succeeds the PR gets at most UNSTABLE_SETTLE_POLLS more
+  // non-ready reads; a read at or after the deadline is refused, so readiness
+  // that arrives late never merges. Right before the merge the same job is
+  // confirmed again. The reads are separate API calls, not one atomic view.
+  // A PR ready at its first read never enters this path (unchanged).
   const UNSTABLE_SETTLE_POLLS = 4;
   const SERVER = String(env.GITHUB_SERVER_URL || "https://github.com");
   const esc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const unstable = (why) => new PublishError(`a non-required check is failing or unidentified on the PR (mergeable_state unstable): ${why}`);
-  const policyJobState = (sha) => {
+  let bound = null; // { url, runId, jobId, jobUrl } once the special wait has begun
+  const boundJobState = (sha) => {
+    const c = readChecks(sha);
     // the required checks and the exact bound decision must still hold
-    if (!checksFor(sha)) throw unstable(`verify + the bound publication-policy decision are no longer all successful on ${sha}`);
-    const pol = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy")[0];
-    const run = new RegExp(`^${esc(SERVER)}/${esc(R)}/actions/runs/(\\d+)$`).exec(String((pol && pol.target_url) || ""));
-    if (!run) throw unstable(`the publication-policy decision on ${sha} does not link its GitHub Actions run (${JSON.stringify(pol && pol.target_url)})`);
-    const res = json([`repos/${R}/commits/${sha}/check-runs?per_page=100`]);
-    const all = Array.isArray(res && res.check_runs) ? res.check_runs : null;
-    if (!all || all.length >= 100 || (typeof res.total_count === "number" && res.total_count !== all.length))
+    if (!c.ok) throw unstable(`verify + the bound publication-policy decision are no longer all successful on ${sha}`);
+    const url = String(c.pol.target_url || "");
+    const run = new RegExp(`^${esc(SERVER)}/${esc(R)}/actions/runs/(\\d+)$`).exec(url);
+    if (!run) throw unstable(`the publication-policy decision on ${sha} does not link its GitHub Actions run (${JSON.stringify(c.pol.target_url)})`);
+    if (c.pols.some((x) => x !== c.pol && x.created_at === c.pol.created_at && String(x.target_url || "") !== url))
+      throw unstable(`the newest publication-policy decisions on ${sha} link different runs at the same time`);
+    if (bound && url !== bound.url) throw unstable(`the publication-policy decision on ${sha} now links ${url}, not the bound ${bound.url}`);
+    const all = Array.isArray(c.all) ? c.all : null;
+    if (!all || all.length >= 100 || (typeof c.total === "number" && c.total !== all.length))
       throw unstable(`the check-run list for ${sha} is incomplete or malformed`);
     const job = new RegExp(`^${esc(SERVER)}/${esc(R)}/actions/runs/${run[1]}/job/\\d+$`);
-    const others = all.filter((c) => c.name !== "verify"); // verify: already checked by checksFor
-    const alien = others.find((c) => !c || c.head_sha !== sha || !c.app || c.app.slug !== "github-actions" || !job.test(String(c.details_url || "")));
+    const others = all.filter((c2) => c2.name !== "verify"); // verify: validated by readChecks
+    const alien = others.find((x) => !x || x.head_sha !== sha || !x.app || x.app.slug !== "github-actions" || !job.test(String(x.details_url || "")));
     if (alien) throw unstable(`unexpected check-run ${JSON.stringify(alien && alien.name)} (app ${JSON.stringify(alien && alien.app && alien.app.slug)}, head ${JSON.stringify(alien && alien.head_sha)}) is not the publication-policy run ${run[1]} on ${sha}`);
-    if (others.length !== 1 || others[0].name !== "evaluate")
-      throw unstable(`expected exactly one "evaluate" check-run of publication-policy run ${run[1]} on ${sha}, found ${others.length ? others.map((c) => JSON.stringify(c.name)).join(", ") : "none"}`);
+    if (others.length !== 1 || others[0].name !== "evaluate" || typeof others[0].id !== "number")
+      throw unstable(`expected exactly one identified "evaluate" check-run of publication-policy run ${run[1]} on ${sha}, found ${others.length ? others.map((x) => JSON.stringify(x.name)).join(", ") : "none"}`);
     const e = others[0];
+    if (!bound) bound = { url, runId: run[1], jobId: e.id, jobUrl: e.details_url };
+    else if (e.id !== bound.jobId || e.details_url !== bound.jobUrl)
+      throw unstable(`the bound "evaluate" check-run ${bound.jobId} of run ${bound.runId} was replaced by ${e.id} (${e.details_url}) on ${sha}`);
     if (e.status === "queued" || e.status === "in_progress") return "pending";
     if (e.status === "completed" && e.conclusion === "success") return "success";
     throw unstable(`the publication-policy run ${run[1]} check-run "evaluate" is ${e.status}/${e.conclusion}`);
@@ -476,16 +495,21 @@ async function publish(env, deps, limits = {}) {
       if (pull.draft) throw new PublishError("PR is a draft");
       if (st === "dirty") throw new PublishError("PR conflicts with the base branch");
       if (st === "behind") return "behind";
-      if (st === "unstable") {
-        const job = policyJobState(sha);
+      if (st === "unstable" || bound) {
+        const job = boundJobState(sha); // binds on the first unstable read
         if (job === "pending" && settle !== null) throw unstable(`the publication-policy check-run on ${sha} went back to pending after it succeeded`);
-        if (job === "success") {
-          if (settle === null) settle = UNSTABLE_SETTLE_POLLS;
-          if (settle-- <= 0) throw unstable(`still unstable ${UNSTABLE_SETTLE_POLLS} reads after the publication-policy check-run succeeded`);
+        if (job === "success" && settle === null) settle = UNSTABLE_SETTLE_POLLS;
+        const ready = READY.has(st) && pull.mergeable === true;
+        if (!(job === "success" && ready)) {
+          if (!ready && st !== "unstable" && !TRANSIENT.has(st) && !(READY.has(st) && pull.mergeable === null))
+            throw new PublishError(`unexpected mergeable_state "${st}" (mergeable=${pull.mergeable})`);
+          if (job === "success" && settle-- <= 0) throw unstable(`still not ready ${UNSTABLE_SETTLE_POLLS} reads after the publication-policy check-run succeeded (last "${st}")`);
+          if (now() >= deadline) throw new PublishError(`PR did not become ready with the bound publication-policy check-run successful within ${L.readyTimeout / 1000}s (mergeable_state unstable wait, deadline reached)`);
+          await sleep(L.interval);
+          if (now() >= deadline) throw new PublishError(`PR did not become ready with the bound publication-policy check-run successful within ${L.readyTimeout / 1000}s (mergeable_state unstable wait, deadline reached)`);
+          continue;
         }
-        if (now() >= deadline) throw new PublishError(`PR stayed "unstable" (mergeable_state unstable) for ${L.readyTimeout / 1000}s after its checks passed`);
-        await sleep(L.interval);
-        continue;
+        // the same bound job succeeded and the PR is ready: the checks below still apply
       }
       if (READY.has(st) && pull.mergeable === true) {
         const cmp = json([`repos/${R}/compare/${base}...${sha}`]);
@@ -508,6 +532,7 @@ async function publish(env, deps, limits = {}) {
     // merged: the PR is closed (verified) and the next run publishes.
     if ((await waitForMergeable(head)) !== "ready") throw new PublishError(`${base} moved after the provenance was recorded for ${head}; not updating the branch (a new head would have no provenance)`);
     if (!checksFor(head)) throw new PublishError(`checks on ${head} are no longer all successful`); // re-confirm right before merging
+    if (bound && boundJobState(head) !== "success") throw unstable(`the bound publication-policy check-run on ${head} is no longer successful right before the merge`);
     const m = json(["-X", "PUT", `repos/${R}/pulls/${pr}/merge`, "-f", `sha=${head}`, "-f", "merge_method=squash",
       "-f", `commit_title=${title} (#${pr})`]);
     if (!m.merged || !m.sha) throw new PublishError(`merge refused: ${m.message || "unknown"}`);
