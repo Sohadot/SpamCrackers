@@ -2331,3 +2331,59 @@ test("special wait: the immediately-ready path never enters the special wait (un
   assert.equal((await publish(ENV, w.deps, LIM)).published, true, "a PR clean at the first read merges as before, whatever evaluate shows");
   assert.equal(w.checkReads.h1, 2);
 });
+
+// =========================================================================
+// 11. the special-wait deadline also binds the synchronous reads that supply
+//     the first ready evidence, the compare and the final revalidation
+//     (DOT-43, GM-075). Fake API latency: the response is computed when the
+//     request starts, the clock advances while it is in flight.
+// =========================================================================
+// The special wait starts at t=2000 (deadline 22000); evaluate succeeds and
+// the PR reads clean from t=21000, the last poll before the deadline.
+const latencyWorld = (match, ms = 1500, o = {}) => {
+  const { w, merged } = p5Tracked({ evalDoneAt: 21000, cleanAt: 21000, ...o });
+  const gh0 = w.deps.gh; let fired = false;
+  w.deps.gh = (args, opt) => {
+    const p = args.find((x) => String(x).startsWith("repos/")) || "";
+    const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : "GET";
+    const r = gh0(args, opt);
+    if (!fired && method === "GET" && match(p, w)) { fired = true; w.t += ms; }
+    return r;
+  };
+  return { w, merged };
+};
+const after21 = (re) => (p, w) => w.t >= 21000 && re.test(p);
+
+for (const [label, match] of [
+  ["the PR read that first reports clean", after21(/\/pulls\/7$/)],
+  ["the check-run read that first shows the bound evaluate job successful", after21(/\/check-runs/)],
+  ["the status read of the ready evidence", after21(/\/statuses/)],
+  ["the compare read", after21(/\/compare\//)],
+]) {
+  test(`deadline: ${label} crosses the special-wait deadline -> NOT published, no merge request`, async () => {
+    const { w } = latencyWorld(match);
+    await assert.rejects(publish(ENV, w.deps, LIM), /deadline reached/);
+    noWrite(w);
+  });
+}
+
+test("deadline: the final pre-merge revalidation crosses the special-wait deadline -> NOT published, no merge request", async () => {
+  // the last statuses read before the merge is the final bound-job revalidation (after the compare)
+  const { w } = latencyWorld((p, w) => w.compares.length > 0 && /\/statuses/.test(p) && w.calls.filter((c) => /statuses/.test(c)).length >= 1
+    && w.calls.slice(w.calls.lastIndexOf(`GET compare/main...h1`)).filter((c) => /statuses/.test(c)).length >= 2);
+  await assert.rejects(publish(ENV, w.deps, LIM), /deadline reached/);
+  noWrite(w);
+});
+
+test("deadline: the same reads with latency that stays inside the deadline -> merges", async () => {
+  const { w, merged } = latencyWorld(after21(/\/pulls\/7$/), 200);
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+  assert.ok(merged() < 22000, `merge initiated at ${merged()}, before the deadline`);
+});
+
+test("deadline: an immediately-ready PR is unaffected by read latency past readyTimeout (unchanged path)", async () => {
+  const w = fakeWorld();
+  const gh0 = w.deps.gh;
+  w.deps.gh = (args, opt) => { const r = gh0(args, opt); if (/compare\//.test(args.join(" "))) w.t += LIM.readyTimeout + 5000; return r; };
+  assert.equal((await publish(ENV, w.deps, LIM)).published, true);
+});

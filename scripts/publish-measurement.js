@@ -453,6 +453,14 @@ async function publish(env, deps, limits = {}) {
   const esc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const unstable = (why) => new PublishError(`a non-required check is failing or unidentified on the PR (mergeable_state unstable): ${why}`);
   let bound = null; // { url, runId, jobId, jobUrl } once the special wait has begun
+  let specialDeadline = null; // waitForMergeable's own deadline, fixed when the special wait begins
+  // In the special wait the deadline binds every synchronous read that leads
+  // to a merge (ready evidence, compare, final revalidation), not only polls:
+  // a read that starts before it and returns after it ends the attempt.
+  const withinSpecialDeadline = (where) => {
+    if (bound && now() >= specialDeadline)
+      throw new PublishError(`PR did not become ready with the bound publication-policy check-run successful within ${L.readyTimeout / 1000}s (mergeable_state unstable wait, deadline reached ${where})`);
+  };
   const boundJobState = (sha) => {
     const c = readChecks(sha);
     // the required checks and the exact bound decision must still hold
@@ -497,6 +505,8 @@ async function publish(env, deps, limits = {}) {
       if (st === "behind") return "behind";
       if (st === "unstable" || bound) {
         const job = boundJobState(sha); // binds on the first unstable read
+        if (specialDeadline === null) specialDeadline = deadline;
+        withinSpecialDeadline("after reading the PR and the bound evidence");
         if (job === "pending" && settle !== null) throw unstable(`the publication-policy check-run on ${sha} went back to pending after it succeeded`);
         if (job === "success" && settle === null) settle = UNSTABLE_SETTLE_POLLS;
         const ready = READY.has(st) && pull.mergeable === true;
@@ -513,6 +523,7 @@ async function publish(env, deps, limits = {}) {
       }
       if (READY.has(st) && pull.mergeable === true) {
         const cmp = json([`repos/${R}/compare/${base}...${sha}`]);
+        withinSpecialDeadline("after the compare read");
         if (cmp.behind_by !== 0) return "behind";
         if (cmp.status !== "ahead") throw new PublishError(`unexpected comparison with ${base}: ${cmp.status}`);
         return "ready";
@@ -533,6 +544,7 @@ async function publish(env, deps, limits = {}) {
     if ((await waitForMergeable(head)) !== "ready") throw new PublishError(`${base} moved after the provenance was recorded for ${head}; not updating the branch (a new head would have no provenance)`);
     if (!checksFor(head)) throw new PublishError(`checks on ${head} are no longer all successful`); // re-confirm right before merging
     if (bound && boundJobState(head) !== "success") throw unstable(`the bound publication-policy check-run on ${head} is no longer successful right before the merge`);
+    withinSpecialDeadline("after the final revalidation, before the merge request");
     const m = json(["-X", "PUT", `repos/${R}/pulls/${pr}/merge`, "-f", `sha=${head}`, "-f", "merge_method=squash",
       "-f", `commit_title=${title} (#${pr})`]);
     if (!m.merged || !m.sha) throw new PublishError(`merge refused: ${m.message || "unknown"}`);
