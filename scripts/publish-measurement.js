@@ -424,8 +424,46 @@ async function publish(env, deps, limits = {}) {
   // a stale test-merge commit against an older base).
   const READY = new Set(["clean", "has_hooks"]);
   const TRANSIENT = new Set(["unknown", "blocked"]);
+  // "unstable" is GitHub's state while a NON-required check on the head has
+  // not succeeded, pending included. The publication-policy job posts its
+  // decision before its own check-run finishes, so for a few seconds after
+  // the decision that check-run is the one non-required check still running
+  // (P5 run 50607488070, PR #65). "unstable" is waited out only while that
+  // check-run is positively identified: GitHub Actions, this exact head, and
+  // its job URL inside the very run the bound decision's status links to.
+  // Anything else on the head (another check-run, another app, another SHA,
+  // a second candidate, an unlinkable decision) or a check-run that concluded
+  // other than success fails closed, as before. After it succeeds, "unstable"
+  // gets at most UNSTABLE_SETTLE_POLLS more reads to turn clean; every wait
+  // stays inside readyTimeout. An unstable PR is never merged.
+  const UNSTABLE_SETTLE_POLLS = 4;
+  const SERVER = String(env.GITHUB_SERVER_URL || "https://github.com");
+  const esc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const unstable = (why) => new PublishError(`a non-required check is failing or unidentified on the PR (mergeable_state unstable): ${why}`);
+  const policyJobState = (sha) => {
+    // the required checks and the exact bound decision must still hold
+    if (!checksFor(sha)) throw unstable(`verify + the bound publication-policy decision are no longer all successful on ${sha}`);
+    const pol = json([`repos/${R}/commits/${sha}/statuses?per_page=100`]).filter((x) => x.context === "publication-policy")[0];
+    const run = new RegExp(`^${esc(SERVER)}/${esc(R)}/actions/runs/(\\d+)$`).exec(String((pol && pol.target_url) || ""));
+    if (!run) throw unstable(`the publication-policy decision on ${sha} does not link its GitHub Actions run (${JSON.stringify(pol && pol.target_url)})`);
+    const res = json([`repos/${R}/commits/${sha}/check-runs?per_page=100`]);
+    const all = Array.isArray(res && res.check_runs) ? res.check_runs : null;
+    if (!all || all.length >= 100 || (typeof res.total_count === "number" && res.total_count !== all.length))
+      throw unstable(`the check-run list for ${sha} is incomplete or malformed`);
+    const job = new RegExp(`^${esc(SERVER)}/${esc(R)}/actions/runs/${run[1]}/job/\\d+$`);
+    const others = all.filter((c) => c.name !== "verify"); // verify: already checked by checksFor
+    const alien = others.find((c) => !c || c.head_sha !== sha || !c.app || c.app.slug !== "github-actions" || !job.test(String(c.details_url || "")));
+    if (alien) throw unstable(`unexpected check-run ${JSON.stringify(alien && alien.name)} (app ${JSON.stringify(alien && alien.app && alien.app.slug)}, head ${JSON.stringify(alien && alien.head_sha)}) is not the publication-policy run ${run[1]} on ${sha}`);
+    if (others.length !== 1 || others[0].name !== "evaluate")
+      throw unstable(`expected exactly one "evaluate" check-run of publication-policy run ${run[1]} on ${sha}, found ${others.length ? others.map((c) => JSON.stringify(c.name)).join(", ") : "none"}`);
+    const e = others[0];
+    if (e.status === "queued" || e.status === "in_progress") return "pending";
+    if (e.status === "completed" && e.conclusion === "success") return "success";
+    throw unstable(`the publication-policy run ${run[1]} check-run "evaluate" is ${e.status}/${e.conclusion}`);
+  };
   const waitForMergeable = async (sha) => {
     const deadline = now() + L.readyTimeout;
+    let settle = null; // reads left after the policy job's check-run succeeded
     for (;;) {
       const pull = json([`repos/${R}/pulls/${pr}`]);
       const st = pull.mergeable_state;
@@ -438,7 +476,17 @@ async function publish(env, deps, limits = {}) {
       if (pull.draft) throw new PublishError("PR is a draft");
       if (st === "dirty") throw new PublishError("PR conflicts with the base branch");
       if (st === "behind") return "behind";
-      if (st === "unstable") throw new PublishError("a non-required check is failing on the PR (mergeable_state unstable)");
+      if (st === "unstable") {
+        const job = policyJobState(sha);
+        if (job === "pending" && settle !== null) throw unstable(`the publication-policy check-run on ${sha} went back to pending after it succeeded`);
+        if (job === "success") {
+          if (settle === null) settle = UNSTABLE_SETTLE_POLLS;
+          if (settle-- <= 0) throw unstable(`still unstable ${UNSTABLE_SETTLE_POLLS} reads after the publication-policy check-run succeeded`);
+        }
+        if (now() >= deadline) throw new PublishError(`PR stayed "unstable" (mergeable_state unstable) for ${L.readyTimeout / 1000}s after its checks passed`);
+        await sleep(L.interval);
+        continue;
+      }
       if (READY.has(st) && pull.mergeable === true) {
         const cmp = json([`repos/${R}/compare/${base}...${sha}`]);
         if (cmp.behind_by !== 0) return "behind";
